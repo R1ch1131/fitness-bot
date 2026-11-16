@@ -121,6 +121,7 @@ class YazioManager:
                 "current_weight_kg": latest_weight,
                 "start_weight_kg": start_weight,
                 "weight_change_kg": round(latest_weight - start_weight, 1),
+                "weight_history": weights or {},
                 "goal": user.get("goal", "lose"),
                 "activity_degree": user.get("activity_degree", "high")
             }

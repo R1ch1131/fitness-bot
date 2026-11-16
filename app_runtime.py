@@ -59,11 +59,19 @@ def start_background_services():
             print(f'[Startup] Sync: {type(error).__name__}')
         finally:
             _sync_ready.set()
+        last_habits_sync = 0
         while True:
             try:
                 check_for_new_workouts_and_sync()
             except Exception as error:
                 print(f'[Hevy] Sync: {type(error).__name__}')
+            if time.monotonic() - last_habits_sync >= 300:
+                try:
+                    from habits_manager import HabitsManager
+                    HabitsManager().sync_with_hevy_and_yazio(coach)
+                except Exception as error:
+                    print(f'[Habits] Background sync: {type(error).__name__}')
+                last_habits_sync = time.monotonic()
             time.sleep(90)
     def scheduled():
         while True:

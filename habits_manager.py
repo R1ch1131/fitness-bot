@@ -74,7 +74,7 @@ class HabitsManager:
             with open(self.file_path, "w", encoding="utf-8") as f:
                 json.dump(DEFAULT_HABITS, f, ensure_ascii=False, indent=2)
 
-    def sync_with_hevy_and_yazio(self, coach) -> List[Dict[str, Any]]:
+    def sync_with_hevy_and_yazio(self, coach, *, daily_summary=None, consumed=None, weekly=True, fetch_today=True) -> List[Dict[str, Any]]:
         """Automatically marks habit progress:
         - 'calories': marked True for dates where YAZIO has logged food (breakfast, meals, calories > 100).
         - 'gym': marked True for dates where Hevy has a completed workout.
@@ -117,12 +117,15 @@ class HabitsManager:
 
             # Check today's food logging
             try:
-                consumed = coach.yazio.get_consumed_products(today_date)
+                if consumed is None and fetch_today:
+                    consumed = coach.yazio.get_consumed_products(today_date)
                 meals = consumed.get("meals", {}) if consumed else {}
                 has_meals = any(len(items) > 0 for items in meals.values())
 
                 if not has_meals:
-                    summary = coach.yazio.get_daily_summary(today_date)
+                    summary = daily_summary
+                    if summary is None and fetch_today:
+                        summary = coach.yazio.get_daily_summary(today_date)
                     if summary and summary.get("calories", 0) > 50:
                         has_meals = True
 
@@ -134,7 +137,7 @@ class HabitsManager:
 
             # Check past 7 days from weekly nutrition
             try:
-                wn = coach.yazio.get_weekly_nutrition(days_count=7)
+                wn = coach.yazio.get_weekly_nutrition(days_count=7) if weekly else None
                 if wn and wn.get("days"):
                     year = today_date.year
                     for d in wn["days"]:

@@ -75,6 +75,8 @@ export const App: React.FC = () => {
   const [weeklyError, setWeeklyError] = useState('');
   const [selectedWeek, setSelectedWeek] = useState('');
   const weeklyRequest = useRef<AbortController | null>(null);
+  const dashboardRequest = useRef<{ controller: AbortController; scope: string } | null>(null);
+  useEffect(() => () => dashboardRequest.current?.controller.abort(), []);
   const [habits, setHabits] = useState<HabitItem[]>(() => readSnapshot<HabitItem[]>('habits', isHabits) || []);
   const [booksData, setBooksData] = useState<BooksResponse | null>(null);
   const [isBooksLoading, setIsBooksLoading] = useState<boolean>(false);
@@ -197,11 +199,20 @@ export const App: React.FC = () => {
 
   // 1. Fetch Dashboard data
   const loadDashboard = async () => {
+    const headers = healthHeaders();
+    const scope = headers.Authorization || '';
+    if (dashboardRequest.current?.scope === scope && !dashboardRequest.current.controller.signal.aborted) return;
+    dashboardRequest.current?.controller.abort();
+    const controller = new AbortController();
+    dashboardRequest.current = { controller, scope };
+    const timeout = setTimeout(() => controller.abort(), 90000);
     setDashboardRefreshing(true);
+    setDashboardData(previous => previous && isDashboard(previous) ? previous : null);
     try {
-      const res = await fetch('/api/dashboard', { headers: healthHeaders() });
+      const res = await fetch('/api/dashboard', { headers, signal: controller.signal, cache: 'no-store' });
       if (res.ok) {
         const data: DashboardData = await res.json();
+        if (controller.signal.aborted || !isDashboard(data)) return;
         writeSnapshot('dashboard', data);
         setDashboardData(data);
         // Dashboard finishes the Hevy/YAZIO auto-sync. Read its updated marks.
@@ -216,9 +227,13 @@ export const App: React.FC = () => {
         }
       }
     } catch (err) {
-      console.warn('Dashboard fetch offline', err);
+      if (!controller.signal.aborted) console.warn('Dashboard fetch offline', err);
     } finally {
-      setDashboardRefreshing(false);
+      clearTimeout(timeout);
+      if (dashboardRequest.current?.controller === controller) {
+        dashboardRequest.current = null;
+        setDashboardRefreshing(false);
+      }
     }
   };
 

@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from coach import AIHevyCoach
 from storage import Storage
 from analyzer import WorkoutAnalyzer
+from dashboard_cache import cached_dashboard, clear_dashboard_cache
 from config import BASE_DIR, DATA_DIR, WORKOUTS_CACHE_FILE, ROUTINES_CACHE_FILE
 
 from habits_manager import HabitsManager
@@ -124,14 +125,9 @@ def logs_endpoint():
         return f"Logs unavailable: {e}"
 
 @app.get("/api/dashboard")
+@cached_dashboard
 def get_dashboard(request: Request):
     """Returns today's nutrition, next workout, weight status and recent weight trend."""
-    # Auto-sync habits from Hevy and YAZIO
-    try:
-        habits_mgr.sync_with_hevy_and_yazio(coach)
-    except Exception as e:
-        print(f"Habit auto-sync in dashboard note: {e}")
-
     now_gmt6 = datetime.now(TZ_GMT6)
     today_date = now_gmt6.date()
     weekdays_ru = ["Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье"]
@@ -149,6 +145,8 @@ def get_dashboard(request: Request):
         "meals": {}
     }
 
+    daily_summary = None
+    consumed = None
     try:
         daily_summary = coach.yazio.get_daily_summary(today_date)
         nutrition_data["calories"] = float(daily_summary.get("calories", 0.0))
@@ -164,6 +162,13 @@ def get_dashboard(request: Request):
         nutrition_data["meals"] = consumed.get("meals", {})
     except Exception as e:
         print(f"Dashboard consumed products fetch error: {e}")
+
+    # Today's responses are reused; the existing background sync backfills the week.
+    try:
+        habits_mgr.sync_with_hevy_and_yazio(coach, daily_summary=daily_summary,
+            consumed=consumed, weekly=False, fetch_today=False)
+    except Exception as e:
+        print(f"Habit auto-sync in dashboard note: {type(e).__name__}")
 
     # 2. Workout status from Hevy
     workout_data = {
@@ -228,6 +233,7 @@ def get_dashboard(request: Request):
         "weight_history": []
     }
 
+    prof = {}
     if not health_weights:
         try:
             prof = coach.yazio.get_user_profile()
@@ -242,9 +248,11 @@ def get_dashboard(request: Request):
         from yazio_exporter.export_body import fetch_weight_range
         start_d = (today_date - timedelta(days=14)).strftime("%Y-%m-%d")
         end_d = today_date.strftime("%Y-%m-%d")
-        w_map = {} if health_weights else coach.yazio._execute_with_retry(fetch_weight_range, coach.yazio.client, start_d, end_d)
+        w_map = {} if health_weights else prof.get('weight_history')
+        if w_map is None:
+            w_map = coach.yazio._execute_with_retry(fetch_weight_range, coach.yazio.client, start_d, end_d)
         sorted_weights = sorted(
-            [{"date": k, "weight": round(v, 2)} for k, v in w_map.items()],
+            [{"date": k, "weight": round(v, 2)} for k, v in w_map.items() if start_d <= k <= end_d],
             key=lambda x: x["date"]
         )
         profile_data["weight_history"] = sorted_weights
@@ -433,7 +441,9 @@ async def import_sleep(request: Request):
     if len(body) > 2_000_000:
         raise HTTPException(status_code=413, detail="Импорт слишком большой; передайте последние 7 дней")
     try:
-        return sleep_data.import_samples(json.loads(body))
+        result = sleep_data.import_samples(json.loads(body))
+        clear_dashboard_cache()
+        return result
     except (ValueError, TypeError) as e:
         raise HTTPException(status_code=400, detail=str(e))
     except (OSError, RuntimeError) as e:
@@ -446,6 +456,7 @@ def delete_sleep(request: Request):
     _sleep_access(request, required=True)
     try:
         sleep_data.delete_data()
+        clear_dashboard_cache()
     except (OSError, RuntimeError) as e:
         raise HTTPException(status_code=503, detail=str(e))
     return {"status": "ok"}
@@ -502,12 +513,14 @@ def analyze_week(request: Request, week_start: Optional[str] = None, focus: Opti
 @app.post("/api/sync")
 def sync_data():
     """Forces sync with Hevy and YAZIO and schedules 20-min post-workout checkin if due."""
+    clear_dashboard_cache()
     try:
         res = coach.storage.sync_all(verbose=False)
         coach.reload(auto_sync=False)
         from weekly_reports import clear_cache
         clear_cache()
         habits_mgr.sync_with_hevy_and_yazio(coach)
+        clear_dashboard_cache()
 
         # Check if latest workout needs 20-minute post-workout checkin
         try:

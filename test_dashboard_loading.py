@@ -11,6 +11,20 @@ from config import DATA_DIR
 
 
 class LoadingTests(unittest.TestCase):
+    def test_dashboard_sync_reuses_today_without_any_external_calls(self):
+        with tempfile.TemporaryDirectory(dir=DATA_DIR) as tmp, patch('cloud_storage.set_cloud_data'):
+            manager = HabitsManager.__new__(HabitsManager)
+            manager.file_path = Path(tmp) / 'habits.json'
+            manager.file_path.write_text(json.dumps([{'id':'calories','title':'Питание','category':'Питание','history':{}}]), encoding='utf-8')
+            yazio = Mock()
+            yazio.is_configured.return_value = True
+            manager.sync_with_hevy_and_yazio(types.SimpleNamespace(workouts=[], yazio=yazio),
+                daily_summary={'calories':500}, consumed={'meals':{}}, weekly=False, fetch_today=False)
+            yazio.get_daily_summary.assert_not_called()
+            yazio.get_consumed_products.assert_not_called()
+            yazio.get_weekly_nutrition.assert_not_called()
+            self.assertIn(True, manager.get_habits()[0]['history'].values())
+
     def test_slow_sync_does_not_overwrite_a_new_manual_mark(self):
         with tempfile.TemporaryDirectory(dir=DATA_DIR) as tmp, patch("cloud_storage.set_cloud_data"):
             manager = HabitsManager.__new__(HabitsManager)
