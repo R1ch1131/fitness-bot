@@ -3,6 +3,7 @@ import { Award, Download, MessageSquare } from 'lucide-react';
 import type { WeeklyResponse, WeeklyAnalysisRequest } from '../types';
 import { healthHeaders, responseError } from '../healthConnection';
 import { SleepCard } from './SleepCard';
+import { SHOW_WEB_CHAT } from '../features';
 import { WeekSelector } from './WeekSelector';
 import { GoalForecastCard } from './GoalForecastCard';
 
@@ -69,7 +70,7 @@ export function WeeklyTab({ data, selectedWeek, isLoading, error, onRetry, onSel
       <div className="flex flex-wrap gap-3 min-h-11">
         <a aria-disabled={!image} tabIndex={image ? 0 : -1} href={image || undefined} download={`fitpulse-${start}.png`} className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-[#33473b] text-xs ${image ? '' : 'opacity-40 pointer-events-none'}`}><Download className="w-4 h-4" />Сохранить картинку</a>
         {imageError && <button onClick={() => setImageRevision(r => r + 1)} className="text-xs underline">Повторить картинку</button>}
-        <button onClick={() => analyze()} disabled={isLoading || !data} className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#79c5a6] text-[#10261b] text-xs font-semibold disabled:opacity-40"><MessageSquare className="w-4 h-4" />Обсудить с ИИ</button>
+        {SHOW_WEB_CHAT && <button onClick={() => analyze()} disabled={isLoading || !data} className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-[#79c5a6] text-[#10261b] text-xs font-semibold disabled:opacity-40"><MessageSquare className="w-4 h-4" />Обсудить с ИИ</button>}
       </div>
       {!!data?.warnings?.length && <p className="text-xs text-amber-300">{data?.warnings.join('. ')}</p>}
       {error && <p role="alert" className="text-xs text-rose-300">{error}</p>}
