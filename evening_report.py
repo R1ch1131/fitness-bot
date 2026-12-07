@@ -89,7 +89,8 @@ def dispatch_evening_report(due, *, report_id=None):
         return False
     try:
         from chat_store import append_message, read_history
-        from push_service import send_push_notification
+        from push_service import is_web_push_enabled, send_push_notification
+        from telegram_bot import send_notification as send_telegram_notification
         report_id = report_id or 'evening-' + due.date().isoformat()
         records = _read()
         record = records.get(report_id)
@@ -104,8 +105,11 @@ def dispatch_evening_report(due, *, report_id=None):
         if record.get('push_sent'):
             return True
         title = 'Тестовый отчёт готов 🌙' if report_id.startswith('evening-test-') else 'Вечерний отчёт готов 🌙'
-        accepted = send_push_notification(title, 'Итоги питания, активности и дня — в чате тренера.',
-                                          url='/?tab=chat', tag=report_id)
+        report_text = (record.get('message') or {}).get('text') or 'Итоги питания, активности и дня.'
+        tg_sent = send_telegram_notification(title, report_text, tag=report_id)
+        web_sent = send_push_notification(title, 'Итоги питания, активности и дня — в чате тренера.',
+                                          url='/?tab=chat', tag=report_id) if is_web_push_enabled() else 0
+        accepted = bool(tg_sent or web_sent)
         if accepted:
             record['push_sent'] = True
             _write(records)

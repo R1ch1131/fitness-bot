@@ -98,7 +98,8 @@ def delete_reminder(identifier):
 
 
 def dispatch_custom_pushes(now=None):
-    from push_service import send_push_notification
+    from push_service import is_web_push_enabled, send_push_notification
+    from telegram_bot import send_notification as send_telegram_notification
     now = (now or datetime.now(TZ)).astimezone(TZ)
     with _lock:
         snapshot = copy.deepcopy(_document())
@@ -115,7 +116,9 @@ def dispatch_custom_pushes(now=None):
             if current != item or due.isoformat() in document.get("delivery", {}).get(item["id"], {}):
                 continue
         if key not in _accepted:
-            if not send_push_notification(item["title"], item["body"] or item["title"], url="/", tag="custom-" + item["id"]):
+            tg_sent = send_telegram_notification(item["title"], item["body"] or item["title"], tag="custom-" + item["id"])
+            web_sent = send_push_notification(item["title"], item["body"] or item["title"], url="/", tag="custom-" + item["id"]) if is_web_push_enabled() else 0
+            if not (tg_sent or web_sent):
                 continue
             _accepted.add(key)
         with _lock:

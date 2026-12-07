@@ -1119,6 +1119,18 @@ def schedule_evening_test(req: EveningScheduleInput, request: Request):
     return {'id': identifier, 'run_at': run_at.isoformat(), 'review_date': req.review_date.isoformat()}
 
 
+@app.post("/api/telegram/webhook")
+async def telegram_webhook(request: Request):
+    from telegram_bot import process_webhook_update
+    body = await request.body()
+    secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token")
+    try:
+        handled = process_webhook_update(body, secret)
+    except PermissionError:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    return {"ok": handled}
+
+
 # Mount static frontend files if built
 frontend_dist = Path(__file__).parent / "frontend" / "dist"
 @app.get("/sw.js", include_in_schema=False)

@@ -13,6 +13,8 @@ class EveningTests(unittest.TestCase):
         with patch.object(evening, '_read', return_value=records), patch.object(evening, '_write'), \
              patch.object(evening, 'build_report', return_value='Итоги') as build, \
              patch('chat_store.read_history', return_value=[]), patch('chat_store.append_message'), \
+             patch('push_service.is_web_push_enabled', return_value=True), \
+             patch('telegram_bot.send_notification', return_value=0), \
              patch('push_service.send_push_notification', return_value=1):
             evening.dispatch_evening_report(due, report_id='evening-test-request')
             evening.dispatch_evening_report(due, report_id='evening-test-request')
@@ -37,6 +39,8 @@ class EveningTests(unittest.TestCase):
         with patch.object(evening, '_read', return_value=records), patch.object(evening, '_write'), \
              patch.object(evening, 'build_report', return_value='Доступные итоги') as build, \
              patch('chat_store.read_history', return_value=[]), patch('chat_store.append_message') as append, \
+             patch('push_service.is_web_push_enabled', return_value=True), \
+             patch('telegram_bot.send_notification', return_value=0), \
              patch('push_service.send_push_notification', side_effect=[0, 1]) as push:
             self.assertFalse(evening.dispatch_evening_report(due))
             self.assertTrue(evening.dispatch_evening_report(due))
@@ -50,6 +54,8 @@ class EveningTests(unittest.TestCase):
         due = datetime(2026, 11, 9, 23, 0, tzinfo=evening.TZ)
         with patch.object(evening, '_read', return_value={}), patch.object(evening, 'build_report', return_value='Итоги'), \
              patch('chat_store.read_history', return_value=[]), patch('chat_store.append_message', side_effect=RuntimeError('offline')), \
+             patch('push_service.is_web_push_enabled', return_value=True), \
+             patch('telegram_bot.send_notification', return_value=0), \
              patch('push_service.send_push_notification') as push:
             with self.assertRaises(RuntimeError):
                 evening.dispatch_evening_report(due)
@@ -67,7 +73,7 @@ class MidnightQueueTests(unittest.TestCase):
         records = {}
         def write(value):
             records.clear(); records.update(copy.deepcopy(value))
-        with patch.object(evening,'_read',side_effect=lambda:copy.deepcopy(records)), patch.object(evening,'_write',side_effect=write), patch.object(evening,'build_report',return_value='Итоги 10 ноября') as build, patch('chat_store.read_history',return_value=[]), patch('chat_store.append_message') as append, patch('push_service.send_push_notification',side_effect=[0,1]) as push:
+        with patch.object(evening,'_read',side_effect=lambda:copy.deepcopy(records)), patch.object(evening,'_write',side_effect=write), patch.object(evening,'build_report',return_value='Итоги 10 ноября') as build, patch('chat_store.read_history',return_value=[]), patch('chat_store.append_message') as append, patch('push_service.is_web_push_enabled', return_value=True), patch('telegram_bot.send_notification', return_value=0), patch('push_service.send_push_notification',side_effect=[0,1]) as push:
             identifier = evening.schedule_test(run,review)
             evening.dispatch_pending_tests(run-timedelta(seconds=1))
             build.assert_not_called()

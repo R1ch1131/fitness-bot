@@ -59,6 +59,11 @@ def start_background_services():
             print(f'[Startup] Sync: {type(error).__name__}')
         finally:
             _sync_ready.set()
+        try:
+            from telegram_bot import setup_telegram_transport
+            setup_telegram_transport()
+        except Exception as error:
+            print(f'[Telegram] Setup: {type(error).__name__}')
         last_habits_sync = 0
         while True:
             try:

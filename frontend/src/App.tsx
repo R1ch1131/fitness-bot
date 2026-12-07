@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { usePushNotifications } from './usePushNotifications';
+import { SHOW_WEB_CHAT, SHOW_WEB_NOTIFICATIONS } from './features';
 import { useServerConnection } from './useServerConnection';
 import { healthHeaders, responseError } from './healthConnection';
 import { readSnapshot, writeSnapshot, isHabits, isDashboard } from './snapshot';
@@ -62,7 +63,15 @@ export const App: React.FC = () => {
   const initialGmt6 = getGMT6Info();
   const [currentTab, setCurrentTab] = useState<AppPage>(() => {
     const tab = new URLSearchParams(window.location.search).get('tab');
-    return ['dashboard', 'chat', 'media', 'weekly', 'library', 'notifications'].includes(tab || '') ? tab as AppPage : 'dashboard';
+    const allowed = [
+      'dashboard',
+      'media',
+      'weekly',
+      'library',
+      ...(SHOW_WEB_CHAT ? ['chat'] : []),
+      ...(SHOW_WEB_NOTIFICATIONS ? ['notifications'] : []),
+    ];
+    return allowed.includes(tab || '') ? tab as AppPage : 'dashboard';
   });
   const [todayKey, setTodayKey] = useState<string>(initialGmt6.dayKey);
   const [selectedDay, setSelectedDay] = useState<string>(initialGmt6.dayKey);
@@ -657,11 +666,13 @@ export const App: React.FC = () => {
       }`}
     >
       {/* 20-min Post-Workout Checkin In-App Banner */}
-      <WorkoutCheckinToast
-        notification={checkinToast}
-        onOpenChat={handleOpenCheckinChat}
-        onDismiss={() => setCheckinToast(null)}
-      />
+      {SHOW_WEB_CHAT && (
+        <WorkoutCheckinToast
+          notification={checkinToast}
+          onOpenChat={handleOpenCheckinChat}
+          onDismiss={() => setCheckinToast(null)}
+        />
+      )}
 
       {/* Top Header */}
       <Header
@@ -674,8 +685,8 @@ export const App: React.FC = () => {
         weekDates={weekDates}
         habits={habits}
         notificationPermission={push.ready ? 'granted' : 'default'}
-        onRequestNotificationPermission={() => setCurrentTab('notifications')}
-        onTestNotification={() => setCurrentTab('notifications')}
+        onRequestNotificationPermission={SHOW_WEB_NOTIFICATIONS ? () => setCurrentTab('notifications') : undefined}
+        onTestNotification={SHOW_WEB_NOTIFICATIONS ? () => setCurrentTab('notifications') : undefined}
         isSyncing={isSyncing}
         onSync={handleSync}
       />
@@ -693,7 +704,7 @@ export const App: React.FC = () => {
       {/* Main Content Area */}
       <main className={`w-full ${isChatTab ? 'flex-1 flex flex-col min-h-0 overflow-hidden' : 'flex-1'}`}>
         <fieldset disabled={serverStatus !== 'ready'} className="contents">
-        {currentTab === 'notifications' && (
+        {SHOW_WEB_NOTIFICATIONS && currentTab === 'notifications' && (
           <section className="max-w-3xl mx-auto px-4 pt-5 pb-32 text-sm text-[#e6eee8] space-y-4" aria-label="Уведомления">
             <div>
               <h2 className="text-xl font-bold">Уведомления</h2>
@@ -764,7 +775,7 @@ export const App: React.FC = () => {
           />
         )}
 
-        {currentTab === 'chat' && (
+        {SHOW_WEB_CHAT && currentTab === 'chat' && (
           <CoachChatTab
             messages={chatMessages}
             setMessages={setChatMessages}

@@ -104,12 +104,15 @@ def dispatch_workout_push(pending, now):
     due = checkin_due_time(pending, settings)
     if not settings["checkin"]["enabled"] or not due <= now <= due + 8 * 3600:
         return 0
-    from push_service import send_push_notification
-    return send_push_notification(
-        "Как прошла тренировка? 💪",
-        f"После «{pending.get('workout_title', 'Тренировка')}» прошло {settings['checkin']['delay_minutes']} мин. Расскажи, как самочувствие.",
-        url="/?tab=chat", tag=f"workout-{pending.get('workout_id')}",
-    )
+    from push_service import is_web_push_enabled, send_push_notification
+    from telegram_bot import send_notification as send_telegram_notification
+    title = "Как прошла тренировка? 💪"
+    body = f"После «{pending.get('workout_title', 'Тренировка')}» прошло {settings['checkin']['delay_minutes']} мин. Расскажи, как самочувствие."
+    tg_sent = send_telegram_notification(title, body, tag=f"workout-{pending.get('workout_id')}")
+    web_sent = send_push_notification(
+        title, body, url="/?tab=chat", tag=f"workout-{pending.get('workout_id')}",
+    ) if is_web_push_enabled() else 0
+    return tg_sent or web_sent
 
 
 MESSAGES = {
@@ -174,7 +177,8 @@ def schedule_status(settings=None, now=None):
 
 def dispatch_scheduled_push(now=None):
     global _delivery_dirty, _last_schedule_check
-    from push_service import send_push_notification
+    from push_service import is_web_push_enabled, send_push_notification
+    from telegram_bot import send_notification as send_telegram_notification, send_weekly_report_notification
     now = (now or datetime.now(TZ)).astimezone(TZ)
     settings = get_settings()
     _last_schedule_check = now.isoformat()
@@ -196,8 +200,14 @@ def dispatch_scheduled_push(now=None):
         if name == 'nutrition':
             from evening_report import dispatch_evening_report
             accepted = dispatch_evening_report(due)
+        elif name == 'weekly':
+            tg_sent = send_weekly_report_notification()
+            web_sent = send_push_notification(title, body, url=f"/?tab={tab}", tag=name + "-reminder") if is_web_push_enabled() else 0
+            accepted = bool(tg_sent or web_sent)
         else:
-            accepted = send_push_notification(title, body, url=f"/?tab={tab}", tag=name + "-reminder")
+            tg_sent = send_telegram_notification(title, body, tag=name + "-reminder")
+            web_sent = send_push_notification(title, body, url=f"/?tab={tab}", tag=name + "-reminder") if is_web_push_enabled() else 0
+            accepted = bool(tg_sent or web_sent)
         if accepted:
             with _lock:
                 previous = sent.get(name)

@@ -16,6 +16,8 @@ class CustomReminderTests(unittest.TestCase):
         self.addCleanup(stack.close)
         stack.enter_context(patch.object(cr, '_read', side_effect=lambda key, default: copy.deepcopy(self.store.get(key, default))))
         self.write = stack.enter_context(patch.object(cr, '_write', side_effect=lambda key, value: self.store.update({key: copy.deepcopy(value)})))
+        stack.enter_context(patch('push_service.is_web_push_enabled', return_value=True))
+        stack.enter_context(patch('telegram_bot.send_notification', return_value=0))
         self.send = stack.enter_context(patch('push_service.send_push_notification', return_value=1))
 
     def test_create_edit_disable_delete_and_persisted_next_run(self):

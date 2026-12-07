@@ -103,7 +103,9 @@ class DispatcherTests(unittest.TestCase):
                      "load_pending_checkin": lambda: self.pending, "save_pending_checkin": lambda p: None,
                      "get_all_subscribers": lambda: telegram_subs or [], "coach": types.SimpleNamespace(workouts=[])}
         fn = isolated_function("trainer_runtime.py", "dispatch_checkin_if_due", namespace)
-        with patch.object(push, "send_push_notification", self.send):
+        with patch.object(push, "is_web_push_enabled", return_value=True), \
+             patch("telegram_bot.send_notification", return_value=0), \
+             patch.object(push, "send_push_notification", self.send):
             fn(self.bot)
 
     def test_push_without_telegram_and_no_duplicate(self):

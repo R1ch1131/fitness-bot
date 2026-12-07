@@ -1,5 +1,6 @@
 import React from 'react';
 import { LayoutDashboard, Gamepad2, BookOpen, MessageSquare, Calendar, Zap, ArrowUpRight } from 'lucide-react';
+import { SHOW_WEB_CHAT } from '../features';
 
 export type TabType = 'dashboard' | 'media' | 'library' | 'chat' | 'weekly';
 
@@ -9,13 +10,13 @@ interface BottomNavProps {
 }
 
 export const BottomNav: React.FC<BottomNavProps> = ({ currentTab, onTabChange }) => {
-  const tabs = [
+  const tabs: Array<{ id: TabType; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: 'Обзор', icon: LayoutDashboard },
     { id: 'media', label: 'Досуг', icon: Gamepad2 },
     { id: 'library', label: 'Книги', icon: BookOpen },
-    { id: 'chat', label: 'AI Тренер', icon: MessageSquare },
+    ...(SHOW_WEB_CHAT ? [{ id: 'chat' as const, label: 'AI Тренер', icon: MessageSquare }] : []),
     { id: 'weekly', label: 'Неделя', icon: Calendar },
-  ] as const;
+  ];
 
   return (
     <nav className="pulse-nav" aria-label="Основная навигация">

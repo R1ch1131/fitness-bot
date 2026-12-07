@@ -199,6 +199,11 @@ def remove_subscription(endpoint: str):
         if len(updated) != len(subs):
             save_subscriptions(updated)
 
+def is_web_push_enabled() -> bool:
+    """Web Push is disabled by default while notifications are routed to Telegram."""
+    return os.getenv("ENABLE_WEB_PUSH", "0").strip().lower() in ("1", "true", "yes")
+
+
 def send_push_notification(
     title: str,
     body: str,

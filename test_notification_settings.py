@@ -45,6 +45,9 @@ class ScheduleTests(unittest.TestCase):
         self.stack.enter_context(patch.object(ns, "get_settings", return_value=self.settings))
         self.stack.enter_context(patch.object(ns, "_read", side_effect=lambda name, default: copy.deepcopy(self.store.get(name, default))))
         self.write = self.stack.enter_context(patch.object(ns, "_write", side_effect=lambda name, value: self.store.update({name: copy.deepcopy(value)})))
+        self.stack.enter_context(patch("push_service.is_web_push_enabled", return_value=True))
+        self.stack.enter_context(patch("telegram_bot.send_notification", return_value=0))
+        self.stack.enter_context(patch("telegram_bot.send_weekly_report_notification", return_value=0))
         self.send = self.stack.enter_context(patch("push_service.send_push_notification", return_value=1))
         self.stack.enter_context(patch("evening_report.dispatch_evening_report", side_effect=lambda due: self.send("evening", "ready")))
 
