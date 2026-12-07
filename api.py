@@ -234,37 +234,44 @@ def get_dashboard(request: Request):
     }
 
     prof = {}
-    if not health_weights:
-        try:
-            prof = coach.yazio.get_user_profile()
-            profile_data["current_weight"] = prof.get("current_weight_kg", prof.get("current_weight", 96.0))
+    yazio_weight_loaded = False
+    try:
+        prof = coach.yazio.get_user_profile()
+        if prof:
+            if prof.get("current_weight_kg") is not None or prof.get("current_weight") is not None:
+                profile_data["current_weight"] = prof.get("current_weight_kg", prof.get("current_weight", 96.0))
+                yazio_weight_loaded = True
             profile_data["start_weight"] = prof.get("start_weight_kg", prof.get("start_weight", 103.0))
             profile_data["goal_weight"] = prof.get("goal_weight", 80.0)
-        except Exception as e:
-            print(f"Profile fetch error: {e}")
+    except Exception as e:
+        print(f"Profile fetch error: {e}")
 
     # Weight history (past 14 days)
     try:
         from yazio_exporter.export_body import fetch_weight_range
         start_d = (today_date - timedelta(days=14)).strftime("%Y-%m-%d")
         end_d = today_date.strftime("%Y-%m-%d")
-        w_map = {} if health_weights else prof.get('weight_history')
-        if w_map is None:
+        w_map = prof.get('weight_history')
+        if w_map is None and coach.yazio.is_configured() and coach.yazio.client:
             w_map = coach.yazio._execute_with_retry(fetch_weight_range, coach.yazio.client, start_d, end_d)
-        sorted_weights = sorted(
-            [{"date": k, "weight": round(v, 2)} for k, v in w_map.items() if start_d <= k <= end_d],
-            key=lambda x: x["date"]
-        )
-        profile_data["weight_history"] = sorted_weights
+        if w_map:
+            sorted_weights = sorted(
+                [{"date": k, "weight": round(v, 2)} for k, v in w_map.items() if start_d <= k <= end_d],
+                key=lambda x: x["date"]
+            )
+            profile_data["weight_history"] = sorted_weights
+            if sorted_weights and not yazio_weight_loaded:
+                profile_data["current_weight"] = sorted_weights[-1]["weight"]
+                yazio_weight_loaded = True
     except Exception as e:
         print(f"Weight history fetch error: {e}")
 
-    if health_weights:
+    if yazio_weight_loaded or not health_weights:
+        profile_data['weight_source'] = 'yazio'
+    else:
         profile_data['current_weight'] = health_weights[-1]['weight']
         profile_data['weight_history'] = health_weights
         profile_data['weight_source'] = 'apple_health'
-    else:
-        profile_data['weight_source'] = 'yazio'
 
     weekdays_short = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
     today_weekday_short = weekdays_short[now_gmt6.weekday()]
