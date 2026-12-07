@@ -179,7 +179,7 @@ def split_message(text: str, max_len: int = 3900) -> List[str]:
 def get_main_keyboard() -> types.ReplyKeyboardMarkup:
     kb = types.ReplyKeyboardMarkup(resize_keyboard=True)
     kb.row("📊 Недельный отчёт", "📅 Сегодня")
-    kb.row("📚 Книга", "🧹 Очистить чат")
+    kb.row("📚 Книга")
     return kb
 
 
