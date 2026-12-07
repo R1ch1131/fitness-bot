@@ -160,7 +160,7 @@ class HealthWeightTests(unittest.TestCase):
         weekly._collect(coach, date(2026, 10, 19), date(2026, 10, 26), include_weights=False)
         coach.yazio._execute_with_retry.assert_not_called()
 
-    def test_weekly_json_and_image_use_the_same_authenticated_weight_overlay(self):
+    def test_weekly_json_and_image_use_yazio_weights_only(self):
         sleep.import_samples(self.export(), self.now)
         report = weekly._collect(fake_coach(False), date(2026, 10, 19), date(2026, 10, 26))
         report['period_end'] = '2026-11-01'
@@ -175,10 +175,9 @@ class HealthWeightTests(unittest.TestCase):
         image = isolated_function('api.py', 'get_weekly_image', namespace)
         with patch.object(weekly, 'summary', return_value=report), patch.object(weekly, 'week_start', return_value=date(2026, 10, 19)), patch.object(weekly, 'render_image', return_value=b'png') as render:
             actual = get(request, '2026-10-19')
-            self.assertEqual(actual['goal_forecast']['current_weight'], 95)
+            self.assertNotEqual(actual['goal_forecast']['current_weight'], 95)
             self.assertEqual(image(request, '2026-10-19'), b'png')
             self.assertEqual(render.call_args.args[0], actual)
-            self.assertNotEqual(report['goal_forecast']['current_weight'], 95)
 
 
 if __name__ == '__main__':

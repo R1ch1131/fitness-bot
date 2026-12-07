@@ -223,14 +223,13 @@ def get_dashboard(request: Request):
     except Exception as e:
         print(f"Dashboard workout fetch error: {e}")
 
-    # 3. Weight and profile
-    health = _sleep_access(request)
-    health_weights = health.get("weight_history", []) if health else []
+    # 3. Weight and profile (YAZIO only)
     profile_data = {
         "current_weight": 96.0,
         "start_weight": 103.0,
         "goal_weight": 80.0,
-        "weight_history": []
+        "weight_history": [],
+        "weight_source": "yazio",
     }
 
     prof = {}
@@ -262,16 +261,8 @@ def get_dashboard(request: Request):
             profile_data["weight_history"] = sorted_weights
             if sorted_weights and not yazio_weight_loaded:
                 profile_data["current_weight"] = sorted_weights[-1]["weight"]
-                yazio_weight_loaded = True
     except Exception as e:
         print(f"Weight history fetch error: {e}")
-
-    if yazio_weight_loaded or not health_weights:
-        profile_data['weight_source'] = 'yazio'
-    else:
-        profile_data['current_weight'] = health_weights[-1]['weight']
-        profile_data['weight_history'] = health_weights
-        profile_data['weight_source'] = 'apple_health'
 
     weekdays_short = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
     today_weekday_short = weekdays_short[now_gmt6.weekday()]
@@ -331,9 +322,7 @@ def get_weekly(request: Request, week_start: Optional[str] = None, refresh: bool
         if refresh:
             weekly_reports.clear_cache()
         start = weekly_reports.week_start(week_start)
-        health = _sleep_access(request, start, start + timedelta(days=6))
-        from health_weights import apply_report
-        return JSONResponse(apply_report(weekly_reports.summary(coach, start, include_weights=not bool(health and health.get("weight_history"))), health), headers={"Cache-Control": "private, no-store"})
+        return JSONResponse(weekly_reports.summary(coach, start, include_weights=True), headers={"Cache-Control": "private, no-store"})
     except HTTPException:
         raise
     except ValueError as e:
@@ -475,8 +464,7 @@ def get_weekly_image(request: Request, week_start: Optional[str] = None):
     try:
         start = weekly_reports.week_start(week_start)
         sleep = _sleep_access(request, start, start + timedelta(days=6))
-        from health_weights import apply_report
-        report = apply_report(weekly_reports.summary(coach, start, include_weights=not bool(sleep and sleep.get("weight_history"))), sleep)
+        report = weekly_reports.summary(coach, start, include_weights=True)
         return Response(weekly_reports.render_image(report, sleep), media_type="image/png", headers={
             "Cache-Control": "private, no-store", "Content-Disposition": f'inline; filename="fitpulse-{start}.png"'})
     except ValueError as e:
@@ -496,8 +484,7 @@ def analyze_week(request: Request, week_start: Optional[str] = None, focus: Opti
                 raise HTTPException(status_code=400, detail="За выбранную неделю нет записей сна для разбора.")
             report = weekly_reports.sleep_workout_context(coach, start)
         else:
-            from health_weights import apply_report
-            report = apply_report(weekly_reports.summary(coach, start, include_weights=not bool(sleep and sleep.get("weight_history"))), sleep)
+            report = weekly_reports.summary(coach, start, include_weights=True)
         context = "Факты именно выбранной недели; для разбора используй этот период, а не текущую неделю:\n" + json.dumps(report, ensure_ascii=False)
         context += "\n" + (sleep_data.ai_context(sleep) if sleep else "Пользователь не подключил данные сна. Не делай выводов о его сне.")
         question = ("Разбери сон за выбранную неделю: длительность, регулярность, полноту данных и связь с тренировками. "

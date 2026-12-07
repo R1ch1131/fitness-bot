@@ -250,9 +250,7 @@ def send_weekly_report_notification(target_chat_id: Optional[int] = None) -> int
             sleep = sleep_data.get_summary(start, start + timedelta(days=6))
         except Exception:
             sleep = None
-        report = weekly_reports.summary(coach, start, include_weights=not bool(sleep and sleep.get("weights")))
-        if sleep and sleep.get("weights"):
-            report = weekly_reports.merge_weights(report, sleep["weights"])
+        report = weekly_reports.summary(coach, start, include_weights=True)
         image_bytes = weekly_reports.render_image(report, sleep)
         avg = report.get("averages", {})
         delta = report.get("weight_change")
