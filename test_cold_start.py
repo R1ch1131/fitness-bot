@@ -30,8 +30,14 @@ class ColdStartTests(unittest.TestCase):
             self.assertFalse(app_runtime.authorize_scheduler(None))
 
     def test_scheduler_tick_waits_for_sync_and_checks_new_workouts(self):
+        import sys
+        import types
         order = []
         app_runtime._sync_ready.clear()
+        fake_trainer = types.SimpleNamespace(
+            check_for_new_workouts_and_sync=lambda: order.append('hevy_sync'),
+            dispatch_checkin_if_due=lambda: order.append('checkin'),
+        )
 
         def finish_sync():
             app_runtime._sync_ready.set()
@@ -39,12 +45,11 @@ class ColdStartTests(unittest.TestCase):
         timer = app_runtime.threading.Timer(0.05, finish_sync)
         timer.start()
         try:
-            with patch('evening_report.dispatch_pending_tests', side_effect=lambda: order.append('tests')), \
+            with patch.dict(sys.modules, {'trainer_runtime': fake_trainer}), \
+                 patch('evening_report.dispatch_pending_tests', side_effect=lambda: order.append('tests')), \
                  patch('notification_settings.dispatch_scheduled_push', side_effect=lambda: order.append('scheduled')), \
                  patch('custom_reminders.dispatch_custom_pushes', side_effect=lambda: order.append('custom')), \
-                 patch('push_test_queue.dispatch_test_pushes', side_effect=lambda: order.append('push_tests')), \
-                 patch('trainer_runtime.check_for_new_workouts_and_sync', side_effect=lambda: order.append('hevy_sync')), \
-                 patch('trainer_runtime.dispatch_checkin_if_due', side_effect=lambda: order.append('checkin')):
+                 patch('push_test_queue.dispatch_test_pushes', side_effect=lambda: order.append('push_tests')):
                 self.assertEqual(app_runtime.run_pending_tasks(wait_for_sync=True), 'ok')
         finally:
             timer.cancel()
