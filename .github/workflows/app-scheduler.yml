@@ -1,7 +1,7 @@
 name: App scheduled tasks
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -31,10 +31,17 @@ jobs:
                       headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}, method='POST')
                   with urllib.request.urlopen(request, timeout=120) as response:
                       status = json.load(response).get('status')
-                  if status not in ('ok', 'busy'):
-                      raise RuntimeError('Task check failed')
-                  print('Application available; scheduled tasks checked:', status)
-                  break
+                  if status == 'ok':
+                      print('Application available; scheduled tasks checked:', status)
+                      break
+                  if status == 'busy':
+                      print('Attempt', attempt + 1, 'busy, retrying after sync')
+                      if attempt == 4:
+                          print('Application remained busy after retries')
+                          break
+                      time.sleep(15)
+                      continue
+                  raise RuntimeError('Task check failed')
               except Exception as error:
                   print('Attempt', attempt + 1, type(error).__name__)
                   if attempt == 4:

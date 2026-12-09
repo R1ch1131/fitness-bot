@@ -21,10 +21,10 @@ def _run_pending_tasks():
     from notification_settings import dispatch_scheduled_push
     from custom_reminders import dispatch_custom_pushes
     from push_test_queue import dispatch_test_pushes
-    from trainer_runtime import dispatch_checkin_if_due
+    from trainer_runtime import check_for_new_workouts_and_sync, dispatch_checkin_if_due
     from evening_report import dispatch_pending_tests
     errors = []
-    for task in (dispatch_pending_tests, dispatch_scheduled_push, dispatch_custom_pushes, dispatch_test_pushes, dispatch_checkin_if_due):
+    for task in (dispatch_pending_tests, dispatch_scheduled_push, dispatch_custom_pushes, dispatch_test_pushes, check_for_new_workouts_and_sync, dispatch_checkin_if_due):
         try:
             task()
         except Exception as error:
@@ -34,9 +34,12 @@ def _run_pending_tasks():
         raise RuntimeError('Scheduled tasks failed: ' + ', '.join(errors))
 
 
-def run_pending_tasks():
+def run_pending_tasks(wait_for_sync: bool = False):
     if not _sync_ready.is_set():
-        return 'busy'
+        if wait_for_sync:
+            _sync_ready.wait(timeout=45)
+        if not _sync_ready.is_set():
+            return 'busy'
     if not _task_lock.acquire(blocking=False):
         return 'busy'
     try:

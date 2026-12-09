@@ -708,7 +708,7 @@ def scheduler_tick(request: Request):
     from app_runtime import authorize_scheduler, run_pending_tasks
     if not authorize_scheduler(request.headers.get('authorization')):
         raise HTTPException(401, 'Неверный ключ планировщика')
-    return {"status": run_pending_tasks()}
+    return {"status": run_pending_tasks(wait_for_sync=True)}
 
 
 class EveningTestInput(BaseModel):

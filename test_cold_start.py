@@ -29,5 +29,27 @@ class ColdStartTests(unittest.TestCase):
             self.assertFalse(app_runtime.authorize_scheduler('Bearer ' + key))
             self.assertFalse(app_runtime.authorize_scheduler(None))
 
+    def test_scheduler_tick_waits_for_sync_and_checks_new_workouts(self):
+        order = []
+        app_runtime._sync_ready.clear()
+
+        def finish_sync():
+            app_runtime._sync_ready.set()
+
+        timer = app_runtime.threading.Timer(0.05, finish_sync)
+        timer.start()
+        try:
+            with patch('evening_report.dispatch_pending_tests', side_effect=lambda: order.append('tests')), \
+                 patch('notification_settings.dispatch_scheduled_push', side_effect=lambda: order.append('scheduled')), \
+                 patch('custom_reminders.dispatch_custom_pushes', side_effect=lambda: order.append('custom')), \
+                 patch('push_test_queue.dispatch_test_pushes', side_effect=lambda: order.append('push_tests')), \
+                 patch('trainer_runtime.check_for_new_workouts_and_sync', side_effect=lambda: order.append('hevy_sync')), \
+                 patch('trainer_runtime.dispatch_checkin_if_due', side_effect=lambda: order.append('checkin')):
+                self.assertEqual(app_runtime.run_pending_tasks(wait_for_sync=True), 'ok')
+        finally:
+            timer.cancel()
+        self.assertIn('hevy_sync', order)
+        self.assertLess(order.index('hevy_sync'), order.index('checkin'))
+
 if __name__ == '__main__':
     unittest.main()
