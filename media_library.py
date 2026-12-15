@@ -410,7 +410,14 @@ class MediaLibrary:
                         break
 
             resolved_total = (shiki_meta.get('total') if shiki_meta else None) or payload.total
-            resolved_cover = (shiki_meta.get('image') if shiki_meta else None) or payload.cover_image
+            raw_cover = (shiki_meta.get('image') if shiki_meta else None) or payload.cover_image
+            resolved_cover = None
+            if raw_cover:
+                try:
+                    from media_covers import normalize_cover
+                    resolved_cover = normalize_cover(raw_cover)
+                except ValueError:
+                    resolved_cover = None
 
             if existing is None:
                 if not payload.create_if_missing or not clean_title:

@@ -16,8 +16,17 @@ def normalize_cover(value):
     if not value:
         return None
     if value.startswith('https://'):
-        host = urllib.parse.urlparse(value).hostname
-        if not _image(value) and host not in ('covers.openlibrary.org', 'cdn.myanimelist.net', 'image.tmdb.org', 'shikimori.one', 'books.google.com', 'books.googleusercontent.com'):
+        host = (urllib.parse.urlparse(value).hostname or '').lower()
+        allowed_hosts = (
+            'covers.openlibrary.org',
+            'cdn.myanimelist.net',
+            'image.tmdb.org',
+            'shikimori.one',
+            'shikimori.io',
+            'books.google.com',
+            'books.googleusercontent.com',
+        )
+        if not _image(value) and host not in allowed_hosts and not host.endswith('.shikimori.io'):
             raise ValueError('Выбери обложку из поиска или загрузи картинку')
         return value
     try:

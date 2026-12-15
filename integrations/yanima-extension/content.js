@@ -425,13 +425,20 @@
     };
 
     const saveBtn = document.createElement('button');
-    saveBtn.textContent = isSyncing ? '…' : statusText.startsWith('✓') ? '✓ ОК' : 'В FitPulse';
+    const isErr = Boolean(statusText) && !statusText.startsWith('✓') && !isSyncing;
+    saveBtn.textContent = isSyncing
+      ? '…'
+      : statusText.startsWith('✓')
+      ? '✓ ОК'
+      : isErr
+      ? '⚠ Повторить'
+      : 'В FitPulse';
     saveBtn.title = statusText || 'Обновить серию в FitPulse';
     saveBtn.disabled = isSyncing;
     Object.assign(saveBtn.style, {
-      background: statusText.startsWith('✓') ? '#243b2d' : '#79c5a6',
-      color: statusText.startsWith('✓') ? '#79c5a6' : '#10261b',
-      border: statusText.startsWith('✓') ? '1px solid #79c5a6' : 'none',
+      background: statusText.startsWith('✓') ? '#243b2d' : isErr ? '#4b252b' : '#79c5a6',
+      color: statusText.startsWith('✓') ? '#79c5a6' : isErr ? '#f3b0b8' : '#10261b',
+      border: statusText.startsWith('✓') ? '1px solid #79c5a6' : isErr ? '1px solid #e1949c' : 'none',
       borderRadius: '10px',
       padding: '5px 10px',
       fontSize: '12px',
