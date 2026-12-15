@@ -55,6 +55,13 @@ class MediaInput(BaseModel):
         return self
 
 
+class EpisodeSyncInput(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    episode: int = Field(ge=1, le=5000)
+    total: int | None = Field(default=None, gt=0, le=5000)
+    cover_image: str | None = Field(default=None, max_length=2000)
+
+
 class MediaBackupItem(MediaInput):
     model_config = ConfigDict(extra='allow')
     id: str = Field(min_length=1, max_length=100)
@@ -206,6 +213,201 @@ class MediaLibrary:
                 self._save(items)
             return {'items': items, 'steam_sync': {'added': added, 'updated': updated, 'matched': len(games)}}
 
+    def sync_shikimori(self, username: str, entries: list):
+        """Safely merges Shikimori anime rates without deleting manual entries or overwriting notes/covers."""
+        with self.lock:
+            items = self.items()
+            added = updated = 0
+            now = datetime.now(timezone.utc).isoformat()
+            for entry in entries:
+                shiki_id = entry['shikimori_id']
+                names = {
+                    n.strip().casefold()
+                    for n in (entry.get('title') or '', entry.get('original_title') or '')
+                    if n and n.strip()
+                }
+                existing = next(
+                    (
+                        item
+                        for item in items
+                        if item['kind'] == 'anime'
+                        and (
+                            item.get('shikimori_id') == shiki_id
+                            or (
+                                isinstance(item.get('catalog'), dict)
+                                and item['catalog'].get('source') == 'Shikimori'
+                                and str(item['catalog'].get('external_id')) == str(shiki_id)
+                            )
+                        )
+                    ),
+                    None,
+                )
+                if existing is None and names:
+                    matches = [
+                        item
+                        for item in items
+                        if item['kind'] == 'anime'
+                        and not item.get('shikimori_id')
+                        and (
+                            item['title'].strip().casefold() in names
+                            or (
+                                isinstance(item.get('catalog'), dict)
+                                and str(item['catalog'].get('original_title') or '').strip().casefold() in names
+                            )
+                        )
+                    ]
+                    existing = matches[0] if len(matches) == 1 else None
+
+                total = entry.get('total')
+                status = entry['status']
+                progress = entry['episodes']
+
+                if existing is None:
+                    catalog_obj = {
+                        'source': 'Shikimori',
+                        'external_id': str(shiki_id),
+                        'title': entry['title'],
+                        'original_title': entry.get('original_title') or '',
+                        'image': entry.get('image'),
+                        'year': entry.get('year') or '',
+                        'episodes': total,
+                    }
+                    new_item = {
+                        **MediaInput(
+                            title=entry['title'],
+                            kind='anime',
+                            status=status,
+                            progress=progress,
+                            total=total,
+                            rating=entry.get('score'),
+                            cover_image=entry.get('image'),
+                            catalog=CatalogInfo(**catalog_obj),
+                        ).model_dump(),
+                        'id': str(uuid4()),
+                        'created_at': now,
+                        'updated_at': now,
+                        'shikimori_id': shiki_id,
+                        'shikimori_username': username,
+                        'shikimori_synced_at': now,
+                    }
+                    items.append(new_item)
+                    added += 1
+                else:
+                    # Merge progress/status without clobbering manual notes, custom cover, or FitPulse rating.
+                    merged_total = total or existing.get('total')
+                    merged_progress = progress
+                    if status == 'finished' and merged_total:
+                        merged_progress = merged_total
+                    elif existing.get('status') == 'active' and status == 'active':
+                        merged_progress = max(int(existing.get('progress') or 0), progress)
+                    if merged_total and merged_progress > merged_total:
+                        merged_progress = merged_total
+
+                    existing['shikimori_id'] = shiki_id
+                    existing['shikimori_username'] = username
+                    existing['shikimori_synced_at'] = now
+                    existing['status'] = status
+                    existing['progress'] = merged_progress
+                    if merged_total:
+                        existing['total'] = merged_total
+                    if existing.get('rating') is None and entry.get('score') is not None:
+                        existing['rating'] = entry['score']
+                    if not existing.get('cover_image') and not (isinstance(existing.get('catalog'), dict) and existing['catalog'].get('image')) and entry.get('image'):
+                        existing['cover_image'] = entry['image']
+                    existing['updated_at'] = now
+                    updated += 1
+
+            if entries:
+                self._save(items)
+            return {
+                'items': items,
+                'shikimori_sync': {
+                    'username': username,
+                    'added': added,
+                    'updated': updated,
+                    'matched': len(entries),
+                },
+            }
+
+    def sync_anime_episode(self, payload: EpisodeSyncInput):
+        """Records a watched anime episode from browser extension without overwriting manual notes/rating/cover."""
+        import unicodedata
+        def _norm(text: str) -> str:
+            return ''.join(c for c in unicodedata.normalize('NFKC', text).casefold() if c.isalnum())
+
+        with self.lock:
+            items = self.items()
+            now = datetime.now(timezone.utc).isoformat()
+            clean_title = payload.title.strip()
+            target_norm = _norm(clean_title)
+
+            existing = None
+            for item in items:
+                if item['kind'] != 'anime':
+                    continue
+                candidates = [_norm(item['title'])]
+                cat = item.get('catalog')
+                if isinstance(cat, dict):
+                    if cat.get('title'):
+                        candidates.append(_norm(str(cat['title'])))
+                    if cat.get('original_title'):
+                        candidates.append(_norm(str(cat['original_title'])))
+                if target_norm and target_norm in candidates:
+                    existing = item
+                    break
+
+            if existing is None:
+                total = payload.total
+                progress = min(payload.episode, total) if total else payload.episode
+                status = 'finished' if (total and progress >= total) else 'active'
+                new_item = {
+                    **MediaInput(
+                        title=clean_title,
+                        kind='anime',
+                        status=status,
+                        progress=progress,
+                        total=total,
+                        cover_image=payload.cover_image,
+                    ).model_dump(),
+                    'id': str(uuid4()),
+                    'created_at': now,
+                    'updated_at': now,
+                }
+                items.append(new_item)
+                self._save(items)
+                return {'status': 'ok', 'action': 'added', 'item': new_item}
+
+            old_progress = int(existing.get('progress') or 0)
+            merged_total = existing.get('total') or payload.total
+            next_progress = max(old_progress, payload.episode)
+            if merged_total and next_progress > merged_total:
+                next_progress = merged_total
+
+            next_status = existing.get('status', 'active')
+            if merged_total and next_progress >= merged_total:
+                next_status = 'finished'
+            elif next_status == 'planned':
+                next_status = 'active'
+
+            changed = (
+                next_progress != old_progress
+                or merged_total != existing.get('total')
+                or next_status != existing.get('status')
+            )
+            if not existing.get('cover_image') and not (isinstance(existing.get('catalog'), dict) and existing['catalog'].get('image')) and payload.cover_image:
+                existing['cover_image'] = payload.cover_image
+                changed = True
+
+            if changed:
+                existing['progress'] = next_progress
+                existing['total'] = merged_total
+                existing['status'] = next_status
+                existing['updated_at'] = now
+                self._save(items)
+                return {'status': 'ok', 'action': 'updated', 'item': existing}
+
+            return {'status': 'ok', 'action': 'unchanged', 'item': existing}
+
     def delete(self, item_id: str):
         with self.lock:
             items = self.items()
@@ -274,6 +476,18 @@ def sync_steam():
     from steam_client import get_played_games
     steam_id, games = get_played_games()
     return library.sync_steam(steam_id, games)
+
+
+@router.post('/shikimori/sync')
+def sync_shikimori(username: str = Query(default='', max_length=100)):
+    from shikimori_client import get_user_anime_rates
+    nick, entries = get_user_anime_rates(username)
+    return library.sync_shikimori(nick, entries)
+
+
+@router.post('/anime/episode')
+def sync_anime_episode(value: EpisodeSyncInput):
+    return library.sync_anime_episode(value)
 
 
 @router.put('/{item_id}')

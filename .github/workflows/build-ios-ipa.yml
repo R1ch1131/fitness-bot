@@ -1,0 +1,89 @@
+name: Build FitPulse iOS IPA (Unsigned for Sideloadly / SideStore)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      CI: '1'
+      EXPO_NO_TELEMETRY: '1'
+      LANG: en_US.UTF-8
+      LC_ALL: en_US.UTF-8
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install JS dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Prebuild native iOS project
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Remove paid-only APNs entitlement (keeps local iOS notifications working on free Apple ID)
+        working-directory: mobile/ios
+        run: |
+          for f in */*.entitlements; do
+            if [ -f "$f" ]; then
+              /usr/libexec/PlistBuddy -c "Delete :aps-environment" "$f" 2>/dev/null || true
+              echo "Checked entitlements: $f"
+              cat "$f"
+            fi
+          done
+
+      - name: Install CocoaPods
+        working-directory: mobile/ios
+        run: pod install
+
+      - name: Build unsigned Release .app for iPhone (arm64)
+        working-directory: mobile/ios
+        run: |
+          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+          SCHEME="${WORKSPACE%.xcworkspace}"
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            EXPANDED_CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned FitPulse.ipa
+        working-directory: mobile/ios
+        run: |
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+          if [ -z "$APP_PATH" ]; then
+            echo "Built .app not found"
+            exit 1
+          fi
+          rm -rf Payload FitPulse.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry FitPulse.ipa Payload
+          ls -lh FitPulse.ipa
+
+      - name: Upload FitPulse.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FitPulse-iOS-IPA
+          path: mobile/ios/FitPulse.ipa
+          retention-days: 14

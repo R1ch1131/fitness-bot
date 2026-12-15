@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "FitPulse · Yanima Sync",
+  "version": "1.0.0",
+  "description": "Автоматически отправляет просмотренные серии аниме с yanima.space в твой FitPulse.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://fitness-bot-9f8m.onrender.com/*",
+    "https://yanima.space/*",
+    "https://*.yanima.space/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://yanima.space/*",
+        "https://*.yanima.space/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "FitPulse · Yanima Sync",
+    "default_popup": "popup.html"
+  }
+}

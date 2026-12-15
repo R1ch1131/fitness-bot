@@ -68,6 +68,8 @@ def start_background_services():
         except Exception as error:
             print(f'[Telegram] Setup: {type(error).__name__}')
         last_habits_sync = 0
+        last_shikimori_sync = 0.0
+        SHIKIMORI_INTERVAL_SECONDS = 4 * 3600
         while True:
             try:
                 check_for_new_workouts_and_sync()
@@ -80,6 +82,18 @@ def start_background_services():
                 except Exception as error:
                     print(f'[Habits] Background sync: {type(error).__name__}')
                 last_habits_sync = time.monotonic()
+            if last_shikimori_sync == 0.0 or time.monotonic() - last_shikimori_sync >= SHIKIMORI_INTERVAL_SECONDS:
+                try:
+                    from shikimori_client import get_user_anime_rates
+                    from media_library import library as media_store
+                    nick, entries = get_user_anime_rates()
+                    if entries:
+                        res = media_store.sync_shikimori(nick, entries)
+                        info = res.get('shikimori_sync', {})
+                        print(f"[Shikimori] Auto-sync ({nick}): +{info.get('added', 0)} / ~{info.get('updated', 0)}")
+                except Exception as error:
+                    print(f'[Shikimori] Auto-sync note: {type(error).__name__}')
+                last_shikimori_sync = time.monotonic()
             time.sleep(90)
     def scheduled():
         while True:

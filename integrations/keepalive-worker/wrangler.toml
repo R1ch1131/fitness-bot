@@ -1,0 +1,9 @@
+name = "fitpulse-keepalive"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+FITPULSE_BASE_URL = "https://fitness-bot-9f8m.onrender.com"
+
+[triggers]
+crons = ["*/5 * * * *"]

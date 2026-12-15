@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "FitPulse",
+    "slug": "fitpulse",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#101714"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.fitpulse.personal",
+      "infoPlist": {
+        "CFBundleDevelopmentRegion": "ru",
+        "UIBackgroundModes": []
+      }
+    },
+    "android": {
+      "package": "com.fitpulse.personal",
+      "adaptiveIcon": {
+        "backgroundColor": "#101714",
+        "foregroundImage": "./assets/icon.png"
+      }
+    },
+    "plugins": [
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#79c5a6"
+        }
+      ]
+    ]
+  }
+}

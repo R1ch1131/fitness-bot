@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>FitPulse · Yanima Sync</title>
+  <style>
+    body {
+      margin: 0;
+      width: 300px;
+      background: #101714;
+      color: #e6eee8;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      padding: 14px;
+      box-sizing: border-box;
+    }
+    h1 { font-size: 16px; margin: 0 0 4px; display: flex; align-items: center; gap: 6px; }
+    .sub { font-size: 11px; color: #91a797; margin: 0 0 12px; }
+    .card {
+      background: #19221f;
+      border: 1px solid #33473b;
+      border-radius: 14px;
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    label { display: block; font-size: 11px; color: #a4b8aa; margin-bottom: 4px; }
+    input[type="text"], input[type="number"] {
+      width: 100%;
+      box-sizing: border-box;
+      background: #101714;
+      border: 1px solid #33473b;
+      border-radius: 10px;
+      padding: 8px 10px;
+      color: #e6eee8;
+      font-size: 13px;
+      margin-bottom: 8px;
+    }
+    .row { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+    button {
+      width: 100%;
+      background: #79c5a6;
+      color: #10261b;
+      border: none;
+      border-radius: 10px;
+      padding: 9px 12px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #243b2d;
+      color: #79c5a6;
+      border: 1px solid #33473b;
+    }
+    .status { font-size: 11px; color: #79c5a6; margin-top: 8px; min-height: 15px; }
+    .toggle { display: flex; align-items: center; justify-content: space-between; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <h1><span>⚡</span> FitPulse · Yanima</h1>
+  <p class="sub">Синхронизация серий напрямую в твой FitPulse</p>
+
+  <div class="card">
+    <label for="title">Аниме на вкладке</label>
+    <input id="title" type="text" placeholder="Открой страницу аниме на yanima.space" />
+    <div class="row">
+      <div style="flex:1">
+        <label for="episode">Серия</label>
+        <input id="episode" type="number" min="1" value="1" />
+      </div>
+      <div style="flex:1">
+        <label for="total">Всего серий</label>
+        <input id="total" type="number" min="1" placeholder="?" />
+      </div>
+    </div>
+    <button id="syncBtn">Записать в FitPulse</button>
+    <div class="status" id="status"></div>
+  </div>
+
+  <div class="card">
+    <div class="toggle" style="margin-bottom:10px">
+      <span>Автозапись (через 3 мин просмотра)</span>
+      <input id="autoSync" type="checkbox" checked />
+    </div>
+    <label for="serverUrl">Сервер FitPulse</label>
+    <input id="serverUrl" type="text" />
+    <button id="saveCfg" class="secondary">Сохранить настройки</button>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

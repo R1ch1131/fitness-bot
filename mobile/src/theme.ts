@@ -1,0 +1,33 @@
+export const colors = {
+  bg: '#101714',
+  surface: '#19221f',
+  surfaceElevated: '#1d2822',
+  surfaceMuted: '#141f18',
+  border: '#33473b',
+  borderSoft: '#2a382e',
+  accent: '#79c5a6',
+  accentDark: '#218d79',
+  accentBg: '#243b2d',
+  accentInk: '#10261b',
+  gold: '#d7ad76',
+  goldBg: 'rgba(181, 121, 53, 0.14)',
+  goldBorder: 'rgba(215, 173, 118, 0.3)',
+  sleep: '#bba0d1',
+  sleepCore: '#d68b65',
+  sleepDeep: '#9677ac',
+  sleepRem: '#288f97',
+  sleepOther: '#6d8075',
+  danger: '#e1949c',
+  dangerBg: 'rgba(225, 148, 156, 0.12)',
+  text: '#e6eee8',
+  textSecondary: '#a4b8aa',
+  textMuted: '#91a797',
+};
+
+export const radius = {
+  sm: 10,
+  md: 14,
+  lg: 20,
+  xl: 26,
+  pill: 999,
+};
