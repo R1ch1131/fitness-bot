@@ -169,38 +169,25 @@
       if (byShiki) return byShiki;
     }
 
-    // 3. Match against Shikimori resolved Russian/Original title OR page title OR URL slug
+    // 3. Strict exact match against Shikimori resolved Russian/Original title OR page title
+    // Never use loose substring match so "Чёрный клевер 2" never collides with Season 1 "Чёрный клевер".
     const targetNorms = [
       shikiInfo?.title,
       shikiInfo?.original_title,
       detected.title,
     ]
       .map(norm)
-      .filter((s) => s.length >= 3);
-    const slugNorm = detected.slugTokens || '';
+      .filter((s) => s.length >= 2);
 
     for (const item of animeList) {
+      if (detected.shikimoriId && item.shikimori_id && Number(item.shikimori_id) !== Number(detected.shikimoriId)) {
+        continue;
+      }
       const names = [item.title, item.original_title, item.catalog_title]
         .map(norm)
-        .filter((s) => s.length >= 3);
+        .filter((s) => s.length >= 2);
 
-      if (
-        targetNorms.length &&
-        names.some((n) => targetNorms.some((t) => n === t || t.includes(n) || n.includes(t)))
-      ) {
-        return item;
-      }
-      if (slugNorm && names.some((n) => n.length >= 4 && slugNorm.includes(n))) {
-        return item;
-      }
-    }
-
-    // 4. Fallback: scan top of page text for any of your active FitPulse anime titles
-    const topTextNorm = norm((document.body?.innerText || '').slice(0, 2500));
-    const activeFirst = [...animeList].sort((a, b) => (a.status === 'active' ? -1 : 1));
-    for (const item of activeFirst) {
-      const names = [item.title, item.original_title].map(norm).filter((s) => s.length >= 4);
-      if (names.some((n) => topTextNorm.includes(n))) {
+      if (targetNorms.length && names.some((n) => targetNorms.includes(n))) {
         return item;
       }
     }
@@ -286,6 +273,7 @@
       coverImage: resolvedShikiInfo?.image || currentDetected.coverImage,
       createIfMissing: !matched && (hasVerifiedShiki || !isAuto),
       force: !isAuto,
+      forceNew: !matched && !isAuto,
     };
 
     isSyncing = true;

@@ -64,6 +64,7 @@ class EpisodeSyncInput(BaseModel):
     cover_image: str | None = Field(default=None, max_length=2000)
     create_if_missing: bool = Field(default=True)
     force: bool = Field(default=False)
+    force_new: bool = Field(default=False)
 
 
 class MediaBackupItem(MediaInput):
@@ -368,7 +369,7 @@ class MediaLibrary:
                 raise HTTPException(422, 'Не удалось определить название аниме со страницы плеера.')
 
             existing = None
-            if payload.item_id:
+            if payload.item_id and not payload.force_new:
                 existing = next((item for item in items if item['id'] == payload.item_id and item['kind'] == 'anime'), None)
 
             if existing is None and payload.shikimori_id:
@@ -389,9 +390,12 @@ class MediaLibrary:
                     None,
                 )
 
-            if existing is None and target_norms:
+            if existing is None and not payload.force_new and target_norms:
                 for item in items:
                     if item['kind'] != 'anime':
+                        continue
+                    # Never collide two different Shikimori IDs (e.g. Season 1 vs Season 2).
+                    if payload.shikimori_id and item.get('shikimori_id') and int(item['shikimori_id']) != int(payload.shikimori_id):
                         continue
                     candidates = [_norm(item['title'])]
                     cat = item.get('catalog')
@@ -401,11 +405,8 @@ class MediaLibrary:
                         if cat.get('original_title'):
                             candidates.append(_norm(str(cat['original_title'])))
                     candidates = [c for c in candidates if c]
-                    if any(
-                        t == c or (len(c) >= 4 and len(t) >= 4 and (c in t or t in c))
-                        for t in target_norms
-                        for c in candidates
-                    ):
+                    # Strict exact normalized match only so "Black Clover 2" never merges into "Black Clover".
+                    if any(t == c for t in target_norms for c in candidates):
                         existing = item
                         break
 

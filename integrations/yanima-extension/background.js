@@ -132,6 +132,7 @@ async function sendEpisodeToFitPulse(payload) {
       cover_image: payload.coverImage || null,
       create_if_missing: Boolean(payload.createIfMissing),
       force: Boolean(payload.force),
+      force_new: Boolean(payload.forceNew),
     }),
   });
 

@@ -79,6 +79,29 @@ def search_catalog(kind, title, author=''):
             candidates = [item for item in candidates if item.get('media_type') in ('tv', 'movie') and 16 in item.get('genre_ids', [])]
         for item in candidates[:8]:
             results.append(dict(source='TMDB', external_id=f"tmdb:{item['media_type']}:{item['id']}" if kind == 'anime' else str(item['id']), title=item.get('title') or item.get('name'), original_title=item.get('original_title') or item.get('original_name') or '', image='https://image.tmdb.org/t/p/w500' + item['poster_path'] if item.get('poster_path') else None, year=(item.get('release_date') or item.get('first_air_date') or '')[:4], description=item.get('overview') or '', score=item.get('vote_average') if item.get('vote_count') else None))
+        if kind == 'anime' and not results:
+            # Fallback to Shikimori search for explicit sequel queries like "Чёрный клевер 2"
+            try:
+                shiki_items = _get('https://shikimori.io/api/animes?' + urllib.parse.urlencode({'search': title, 'limit': 8}))
+                if isinstance(shiki_items, list):
+                    for s in shiki_items[:8]:
+                        if not isinstance(s, dict) or not s.get('id'):
+                            continue
+                        img_obj = s.get('image') if isinstance(s.get('image'), dict) else {}
+                        raw_img = img_obj.get('original') or img_obj.get('preview')
+                        full_img = ('https://shikimori.io' + raw_img) if isinstance(raw_img, str) and raw_img.startswith('/') else (raw_img if isinstance(raw_img, str) else None)
+                        ep_count = _positive(s.get('episodes')) or _positive(s.get('episodes_aired'))
+                        results.append(dict(
+                            source='Shikimori',
+                            external_id=str(s['id']),
+                            title=(s.get('russian') or s.get('name') or '').strip(),
+                            original_title=(s.get('name') or '').strip(),
+                            image=full_img,
+                            year=str(s.get('aired_on') or '')[:4],
+                            episodes=ep_count,
+                        ))
+            except Exception:
+                pass
     else:
         raise HTTPException(422, 'Неизвестная категория')
     return {'results': [CatalogInfo(**item).model_dump() for item in results]}
