@@ -550,6 +550,8 @@
       anchor.insertAdjacentElement('beforebegin', strip);
     }
     Object.assign(strip.style, {
+      position: 'relative',
+      zIndex: '10',
       margin: '16px 0 28px 0',
       padding: `0 ${computedSidePad}px`,
       boxSizing: 'border-box',
@@ -753,6 +755,17 @@
     }
 
     strip.append(header, row);
+
+    // Compensate for any negative margin-top / transform on Yanima's "Продолжить просмотр" section
+    requestAnimationFrame(() => {
+      const stripEl = document.getElementById('fitpulse-continue-strip');
+      if (!stripEl || !anchor.isConnected) return;
+      const overlap = stripEl.getBoundingClientRect().bottom - anchor.getBoundingClientRect().top;
+      if (overlap > -24) {
+        const currentMb = parseFloat(window.getComputedStyle(stripEl).marginBottom) || 28;
+        stripEl.style.marginBottom = `${Math.ceil(currentMb + overlap + 28)}px`;
+      }
+    });
   }
 
   let lastSignature = '';
