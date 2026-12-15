@@ -57,14 +57,16 @@ def _full_image_url(anime: Dict[str, Any]) -> str | None:
 
 
 def get_anime_by_id(anime_id: int) -> Optional[Dict[str, Any]]:
-    """Fetches and caches (24h) official Shikimori anime metadata by numeric ID (matches Yanima /play/{id})."""
+    """Fetches and caches (1h for ongoing, 24h for released) official Shikimori anime metadata by numeric ID."""
     if not isinstance(anime_id, int) or anime_id <= 0:
         return None
     now = time.monotonic()
     with _anime_cache_lock:
         cached = _anime_cache.get(anime_id)
-        if cached and now - cached[0] < 24 * 3600:
-            return dict(cached[1])
+        if cached:
+            ttl = 3600 if cached[1].get("shiki_status") == "ongoing" else 24 * 3600
+            if now - cached[0] < ttl:
+                return dict(cached[1])
 
     raw = _shiki_get(f"/api/animes/{anime_id}")
     if not isinstance(raw, dict) or not raw.get("id"):
@@ -76,9 +78,15 @@ def get_anime_by_id(anime_id: int) -> Optional[Dict[str, Any]]:
     if not title:
         return None
 
-    episodes_total = raw.get("episodes") or raw.get("episodes_aired") or None
-    if isinstance(episodes_total, int) and episodes_total <= 0:
-        episodes_total = None
+    shiki_status = str(raw.get("status") or "").strip().lower()
+    raw_total = raw.get("episodes")
+    raw_aired = raw.get("episodes_aired")
+    episodes_total = int(raw_total) if isinstance(raw_total, int) and raw_total > 0 else None
+    episodes_aired = int(raw_aired) if isinstance(raw_aired, int) and raw_aired > 0 else 0
+    if shiki_status == "released" and episodes_total and episodes_aired < episodes_total:
+        episodes_aired = episodes_total
+    if episodes_total is None and episodes_aired > 0:
+        episodes_total = episodes_aired
 
     genres = [
         (g.get("russian") or g.get("name") or "").strip()
@@ -96,6 +104,9 @@ def get_anime_by_id(anime_id: int) -> Optional[Dict[str, Any]]:
         "title": title,
         "original_title": orig_title,
         "total": episodes_total,
+        "episodes_aired": episodes_aired,
+        "shiki_status": shiki_status,
+        "next_episode_at": raw.get("next_episode_at") or None,
         "image": _full_image_url(raw),
         "year": str(raw.get("aired_on") or "")[:4],
         "genres": genres[:8],

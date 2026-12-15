@@ -69,7 +69,9 @@ def start_background_services():
             print(f'[Telegram] Setup: {type(error).__name__}')
         last_habits_sync = 0
         last_shikimori_sync = 0.0
+        last_anime_release_check = 0.0
         SHIKIMORI_INTERVAL_SECONDS = 4 * 3600
+        ANIME_RELEASE_INTERVAL_SECONDS = 2 * 3600
         while True:
             try:
                 check_for_new_workouts_and_sync()
@@ -94,6 +96,15 @@ def start_background_services():
                 except Exception as error:
                     print(f'[Shikimori] Auto-sync note: {type(error).__name__}')
                 last_shikimori_sync = time.monotonic()
+            if last_anime_release_check == 0.0 or time.monotonic() - last_anime_release_check >= ANIME_RELEASE_INTERVAL_SECONDS:
+                try:
+                    from media_library import library as media_store
+                    notified_count = media_store.dispatch_anime_release_notifications()
+                    if notified_count:
+                        print(f'[AnimeReleases] Sent {notified_count} Telegram release alert(s)')
+                except Exception as error:
+                    print(f'[AnimeReleases] Check note: {type(error).__name__}')
+                last_anime_release_check = time.monotonic()
             time.sleep(90)
     def scheduled():
         while True:

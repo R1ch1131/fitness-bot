@@ -494,6 +494,115 @@ class MediaLibrary:
 
             return {'status': 'ok', 'action': 'unchanged', 'item': existing}
 
+    def anime_release_updates(self):
+        """Checks tracked Shikimori-linked anime for newly aired episodes (episodes_aired > progress)."""
+        from shikimori_client import get_anime_by_id
+
+        items = self.items()
+        updates = []
+        for item in items:
+            if item.get('kind') != 'anime':
+                continue
+            shiki_id = item.get('shikimori_id')
+            if not shiki_id and isinstance(item.get('catalog'), dict) and item['catalog'].get('source') == 'Shikimori':
+                try:
+                    shiki_id = int(item['catalog'].get('external_id'))
+                except (TypeError, ValueError):
+                    shiki_id = None
+            if not shiki_id:
+                continue
+
+            status = item.get('status', 'planned')
+            watched = int(item.get('progress') or 0)
+            # Track active anime and any anime with progress > 0 (catches ongoings paused at latest episode)
+            if status == 'planned' or (status == 'finished' and watched <= 0):
+                continue
+
+            try:
+                meta = get_anime_by_id(int(shiki_id))
+            except Exception:
+                continue
+            if not meta:
+                continue
+
+            aired = int(meta.get('episodes_aired') or 0)
+            is_ongoing = meta.get('shiki_status') == 'ongoing'
+            if not is_ongoing and status == 'finished':
+                continue
+            if aired <= watched:
+                continue
+
+            next_ep = watched + 1
+            cover = (
+                item.get('cover_image')
+                or (item.get('catalog', {}) or {}).get('image')
+                or meta.get('image')
+            )
+            updates.append(
+                {
+                    'id': item['id'],
+                    'shikimori_id': int(shiki_id),
+                    'title': item['title'],
+                    'watched': watched,
+                    'aired': aired,
+                    'total': meta.get('total') or item.get('total'),
+                    'next_episode': next_ep,
+                    'unwatched_count': aired - watched,
+                    'is_ongoing': is_ongoing,
+                    'next_episode_at': meta.get('next_episode_at'),
+                    'cover_image': cover,
+                    'play_url': f'https://yanima.space/play/{int(shiki_id)}?episode={next_ep}',
+                }
+            )
+
+        updates.sort(key=lambda u: (0 if u['is_ongoing'] else 1, -u['unwatched_count'], u['title']))
+        return {'updates': updates}
+
+    def dispatch_anime_release_notifications(self) -> int:
+        """Sends one Telegram notification per newly aired episode for ongoing tracked anime."""
+        from notification_settings import _read, _write
+        from telegram_bot import send_notification as send_telegram_notification
+
+        result = self.anime_release_updates()
+        ongoing_updates = [u for u in result.get('updates', []) if u.get('is_ongoing')]
+        if not ongoing_updates:
+            return 0
+
+        notified = _read('anime_release_notified', {})
+        if not isinstance(notified, dict):
+            notified = {}
+
+        sent_count = 0
+        dirty = False
+        for u in ongoing_updates:
+            key = str(u['shikimori_id'])
+            last_aired_notified = int(notified.get(key) or 0)
+            if u['aired'] <= last_aired_notified:
+                continue
+
+            if u['unwatched_count'] == 1:
+                ep_text = f"Вышла {u['aired']} серия"
+            else:
+                ep_text = f"Вышли новые серии ({u['next_episode']}–{u['aired']} сер.)"
+
+            title = f"🎬 {u['title']}"
+            body = (
+                f"{ep_text} · у тебя просмотрено {u['watched']}.\n"
+                f"▶ Смотреть на Yanima: {u['play_url']}"
+            )
+            sent = send_telegram_notification(title, body, tag=f"anime-{key}-{u['aired']}")
+            if sent:
+                notified[key] = u['aired']
+                dirty = True
+                sent_count += 1
+
+        if dirty:
+            try:
+                _write('anime_release_notified', notified)
+            except Exception as err:
+                print(f'[AnimeReleases] State save note: {type(err).__name__}')
+        return sent_count
+
     def delete(self, item_id: str):
         with self.lock:
             items = self.items()
@@ -583,6 +692,11 @@ def resolve_shikimori_anime(anime_id: int):
 @router.post('/anime/episode')
 def sync_anime_episode(value: EpisodeSyncInput):
     return library.sync_anime_episode(value)
+
+
+@router.get('/anime/updates')
+def get_anime_updates():
+    return library.anime_release_updates()
 
 
 @router.put('/{item_id}')

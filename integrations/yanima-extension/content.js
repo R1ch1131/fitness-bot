@@ -13,6 +13,8 @@
   let manualEpisode = null;
   let autoTimer = null;
   let pillEl = null;
+  let homeStripEl = null;
+  let animeUpdates = [];
   let isSyncing = false;
   let statusText = '';
 
@@ -451,10 +453,254 @@
     el.append(badge, select, minusBtn, epText, plusBtn, saveBtn);
   }
 
+  function removeHomeStrip() {
+    const existing = document.getElementById('fitpulse-continue-strip');
+    if (existing) existing.remove();
+    homeStripEl = null;
+  }
+
+  function findContinueWatchingAnchor() {
+    const headings = document.querySelectorAll('h1, h2, h3, h4, div, span');
+    for (const el of headings) {
+      if (el.children.length > 1) continue;
+      const txt = (el.textContent || '').trim();
+      if (/^продолжить просмотр$/i.test(txt)) {
+        // Walk up to the section block wrapping the heading + row
+        return el.closest('section') || el.parentElement || el;
+      }
+    }
+    return null;
+  }
+
+  function renderHomeContinueStrip() {
+    const path = window.location.pathname || '/';
+    if (path !== '/' && !/^\/home\/?$/i.test(path)) {
+      removeHomeStrip();
+      return;
+    }
+
+    const ongoingOrMissing = animeUpdates.filter((u) => {
+      if (u.is_ongoing) return true;
+      return false;
+    });
+
+    if (!ongoingOrMissing.length) {
+      removeHomeStrip();
+      return;
+    }
+
+    const anchor = findContinueWatchingAnchor();
+    if (!anchor || !anchor.parentElement) return;
+
+    let strip = document.getElementById('fitpulse-continue-strip');
+    if (!strip) {
+      strip = document.createElement('section');
+      strip.id = 'fitpulse-continue-strip';
+      Object.assign(strip.style, {
+        margin: '0 0 24px 0',
+        padding: '0',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      });
+      anchor.insertAdjacentElement('beforebegin', strip);
+    }
+    homeStripEl = strip;
+    strip.innerHTML = '';
+
+    const header = document.createElement('div');
+    Object.assign(header.style, {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      marginBottom: '12px',
+    });
+
+    const titleWrap = document.createElement('div');
+    Object.assign(titleWrap.style, { display: 'flex', alignItems: 'center', gap: '8px' });
+
+    const heading = document.createElement('h2');
+    heading.textContent = 'Вышли новые серии';
+    Object.assign(heading.style, {
+      margin: '0',
+      fontSize: '18px',
+      fontWeight: '700',
+      color: '#ffffff',
+    });
+
+    const tag = document.createElement('span');
+    tag.textContent = '⚡ FitPulse';
+    Object.assign(tag.style, {
+      fontSize: '11px',
+      fontWeight: '700',
+      color: '#79c5a6',
+      background: 'rgba(36, 59, 45, 0.85)',
+      border: '1px solid rgba(121, 197, 166, 0.4)',
+      borderRadius: '999px',
+      padding: '2px 8px',
+    });
+    titleWrap.append(heading, tag);
+
+    const refreshBtn = document.createElement('button');
+    refreshBtn.textContent = '↻ Обновить';
+    Object.assign(refreshBtn.style, {
+      background: 'transparent',
+      border: '1px solid rgba(255,255,255,0.16)',
+      color: '#c7d4cb',
+      borderRadius: '9px',
+      padding: '4px 9px',
+      fontSize: '11px',
+      cursor: 'pointer',
+    });
+    refreshBtn.onclick = () => {
+      refreshBtn.textContent = '…';
+      chrome.runtime.sendMessage({ type: 'FITPULSE_GET_UPDATES', force: true }, (res) => {
+        if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.updates)) {
+          animeUpdates = res.updates;
+          renderHomeContinueStrip();
+        }
+      });
+    };
+    header.append(titleWrap, refreshBtn);
+
+    const row = document.createElement('div');
+    Object.assign(row.style, {
+      display: 'flex',
+      gap: '12px',
+      overflowX: 'auto',
+      paddingBottom: '4px',
+    });
+
+    for (const item of ongoingOrMissing) {
+      const card = document.createElement('a');
+      card.href = item.play_url;
+      Object.assign(card.style, {
+        position: 'relative',
+        flex: '0 0 232px',
+        height: '130px',
+        borderRadius: '14px',
+        overflow: 'hidden',
+        textDecoration: 'none',
+        background: '#19221f',
+        border: '1px solid rgba(121, 197, 166, 0.42)',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        padding: '11px 12px',
+        boxSizing: 'border-box',
+        transition: 'transform 0.15s ease',
+      });
+      card.onmouseenter = () => { card.style.transform = 'translateY(-2px)'; };
+      card.onmouseleave = () => { card.style.transform = 'translateY(0)'; };
+
+      if (item.cover_image) {
+        const bg = document.createElement('img');
+        bg.src = item.cover_image;
+        bg.alt = '';
+        Object.assign(bg.style, {
+          position: 'absolute',
+          inset: '0',
+          width: '100%',
+          height: '100%',
+          objectFit: 'cover',
+          opacity: '0.52',
+          pointerEvents: 'none',
+        });
+        card.appendChild(bg);
+      }
+
+      const scrim = document.createElement('div');
+      Object.assign(scrim.style, {
+        position: 'absolute',
+        inset: '0',
+        background: 'linear-gradient(180deg, rgba(12,16,14,0.72) 0%, rgba(12,16,14,0.28) 45%, rgba(12,16,14,0.92) 100%)',
+        pointerEvents: 'none',
+      });
+      card.appendChild(scrim);
+
+      const topRow = document.createElement('div');
+      Object.assign(topRow.style, {
+        position: 'relative',
+        zIndex: '1',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'flex-start',
+        gap: '6px',
+      });
+
+      const titleEl = document.createElement('div');
+      titleEl.textContent = item.title;
+      Object.assign(titleEl.style, {
+        fontSize: '13px',
+        fontWeight: '700',
+        color: '#ffffff',
+        lineHeight: '1.25',
+        overflow: 'hidden',
+        display: '-webkit-box',
+        WebkitLineClamp: '2',
+        WebkitBoxOrient: 'vertical',
+      });
+
+      const newPill = document.createElement('span');
+      newPill.textContent = `+${item.unwatched_count}`;
+      Object.assign(newPill.style, {
+        flexShrink: '0',
+        background: '#79c5a6',
+        color: '#10261b',
+        fontSize: '11px',
+        fontWeight: '800',
+        borderRadius: '8px',
+        padding: '2px 7px',
+      });
+      topRow.append(titleEl, newPill);
+
+      const bottomRow = document.createElement('div');
+      Object.assign(bottomRow.style, {
+        position: 'relative',
+        zIndex: '1',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '5px',
+      });
+
+      const epLine = document.createElement('div');
+      epLine.textContent =
+        item.unwatched_count === 1
+          ? `▶ ${item.next_episode} эпизод · новая серия`
+          : `▶ ${item.next_episode} эпизод · новые ${item.next_episode}–${item.aired}`;
+      Object.assign(epLine.style, {
+        fontSize: '12px',
+        fontWeight: '700',
+        color: '#e6eee8',
+      });
+
+      const barTrack = document.createElement('div');
+      Object.assign(barTrack.style, {
+        height: '3px',
+        borderRadius: '3px',
+        background: 'rgba(255,255,255,0.2)',
+        overflow: 'hidden',
+      });
+      const barFill = document.createElement('div');
+      const pct = item.aired > 0 ? Math.min(100, Math.round((item.watched / item.aired) * 100)) : 0;
+      Object.assign(barFill.style, {
+        width: `${pct}%`,
+        height: '100%',
+        background: '#a855f7',
+      });
+      barTrack.appendChild(barFill);
+
+      bottomRow.append(epLine, barTrack);
+      card.append(topRow, bottomRow);
+      row.appendChild(card);
+    }
+
+    strip.append(header, row);
+  }
+
   let lastSignature = '';
   let lastResolvedShikiId = null;
 
   function tickDetect() {
+    renderHomeContinueStrip();
     const next = detectFromPage();
     const sig = next ? `${next.pageKey}::${next.shikimoriId}::${next.title}::${next.episode}` : '';
     if (sig !== lastSignature) {
@@ -510,6 +756,12 @@
         }
         lastSignature = '';
         tickDetect();
+      });
+      chrome.runtime.sendMessage({ type: 'FITPULSE_GET_UPDATES', force: false }, (res) => {
+        if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.updates)) {
+          animeUpdates = res.updates;
+          renderHomeContinueStrip();
+        }
       });
     });
   }

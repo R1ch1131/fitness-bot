@@ -88,6 +88,36 @@ async function resolveShikimoriAnime(shikimoriId) {
   return null;
 }
 
+async function fetchAnimeUpdates(force = false) {
+  const stored = await chrome.storage.local.get({
+    cachedAnimeUpdates: [],
+    cachedAnimeUpdatesAt: 0,
+  });
+  const now = Date.now();
+  if (!force && stored.cachedAnimeUpdatesAt && now - stored.cachedAnimeUpdatesAt < 10 * 60_000) {
+    return stored.cachedAnimeUpdates || [];
+  }
+
+  const cfg = await getConfig();
+  try {
+    const res = await fetch(`${cfg.serverUrl}/api/media/anime/updates`, {
+      headers: { Accept: 'application/json' },
+    });
+    const text = await res.text();
+    const json = text ? JSON.parse(text) : null;
+    if (res.ok && Array.isArray(json?.updates)) {
+      await chrome.storage.local.set({
+        cachedAnimeUpdates: json.updates,
+        cachedAnimeUpdatesAt: now,
+      });
+      return json.updates;
+    }
+  } catch {
+    // Fall back to cache
+  }
+  return stored.cachedAnimeUpdates || [];
+}
+
 async function sendEpisodeToFitPulse(payload) {
   const cfg = await getConfig();
   const res = await fetch(`${cfg.serverUrl}/api/media/anime/episode`, {
@@ -193,6 +223,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     resolveShikimoriAnime(message.shikimoriId)
       .then((info) => sendResponse({ ok: Boolean(info), info }))
       .catch(() => sendResponse({ ok: false, info: null }));
+    return true;
+  }
+
+  if (message.type === 'FITPULSE_GET_UPDATES') {
+    fetchAnimeUpdates(Boolean(message.force))
+      .then((updates) => sendResponse({ ok: true, updates }))
+      .catch((err) => sendResponse({ ok: false, updates: [], error: String(err) }));
     return true;
   }
 
