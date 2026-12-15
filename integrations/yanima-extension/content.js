@@ -8,7 +8,8 @@
   let animeList = [];
   let pageBindings = {};
   let currentDetected = null;
-  let selectedItemId = ''; // '' = unmatched (won't auto-create garbage!)
+  let resolvedShikiInfo = null;
+  let selectedItemId = ''; // '' = unmatched (or new anime via verified Shikimori ID)
   let manualEpisode = null;
   let autoTimer = null;
   let pillEl = null;
@@ -84,6 +85,10 @@
       return null;
     }
 
+    // Yanima URLs like /play/269?episode=347 or /anime/269 contain the official Shikimori ID!
+    const shikiMatch = path.match(/^\/(?:play|anime|watch)\/(\d{1,7})\b/i);
+    const shikimoriId = shikiMatch ? parseInt(shikiMatch[1], 10) : null;
+
     const title = extractRealTitle();
     const ogImg = document.querySelector('meta[property="og:image"]')?.getAttribute('content');
     const coverImage = ogImg && /^https:\/\//i.test(ogImg) ? ogImg : null;
@@ -134,10 +139,10 @@
       episode = parseEpisodeNumber(document.title);
     }
 
-    // Grab page text snippet for fuzzy matching against your FitPulse list
     const slugTokens = norm(decodeURIComponent(path).replace(/\d+/g, ''));
     return {
       pageKey: getPageKey(),
+      shikimoriId,
       title,
       slugTokens,
       episode,
@@ -146,7 +151,7 @@
     };
   }
 
-  function findBestMatch(detected) {
+  function findBestMatch(detected, shikiInfo) {
     if (!detected || !animeList.length) return null;
 
     // 1. Saved manual binding for this Yanima page URL
@@ -156,8 +161,20 @@
       if (bound) return bound;
     }
 
-    // 2. Match against extracted title or URL slug (checks Russian + English original_title)
-    const targetTitleNorm = norm(detected.title);
+    // 2. Direct Shikimori ID match (100% exact!)
+    if (detected.shikimoriId) {
+      const byShiki = animeList.find((a) => Number(a.shikimori_id) === Number(detected.shikimoriId));
+      if (byShiki) return byShiki;
+    }
+
+    // 3. Match against Shikimori resolved Russian/Original title OR page title OR URL slug
+    const targetNorms = [
+      shikiInfo?.title,
+      shikiInfo?.original_title,
+      detected.title,
+    ]
+      .map(norm)
+      .filter((s) => s.length >= 3);
     const slugNorm = detected.slugTokens || '';
 
     for (const item of animeList) {
@@ -165,7 +182,10 @@
         .map(norm)
         .filter((s) => s.length >= 3);
 
-      if (targetTitleNorm && names.some((n) => n === targetTitleNorm || targetTitleNorm.includes(n) || n.includes(targetTitleNorm))) {
+      if (
+        targetNorms.length &&
+        names.some((n) => targetNorms.some((t) => n === t || t.includes(n) || n.includes(t)))
+      ) {
         return item;
       }
       if (slugNorm && names.some((n) => n.length >= 4 && slugNorm.includes(n))) {
@@ -173,7 +193,7 @@
       }
     }
 
-    // 3. Fallback: scan top of page text for any of your active FitPulse anime titles
+    // 4. Fallback: scan top of page text for any of your active FitPulse anime titles
     const topTextNorm = norm((document.body?.innerText || '').slice(0, 2500));
     const activeFirst = [...animeList].sort((a, b) => (a.status === 'active' ? -1 : 1));
     for (const item of activeFirst) {
@@ -245,9 +265,11 @@
     if (!currentDetected || isSyncing) return;
     const matched = getSelectedAnime();
     const ep = getActiveEpisode();
+    const hasVerifiedShiki = Boolean(currentDetected.shikimoriId);
+    const resolvedTitle = matched?.title || resolvedShikiInfo?.title || currentDetected.title;
 
-    // Never auto-create a brand new anime from unknown page titles!
-    if (!matched && (isAuto || !currentDetected.title)) {
+    // Never auto-create a brand new anime from unknown page titles unless we have a real Shikimori ID!
+    if (!matched && !hasVerifiedShiki && (isAuto || !resolvedTitle)) {
       statusText = 'Выбери аниме из списка';
       renderPill();
       return;
@@ -255,11 +277,12 @@
 
     const payload = {
       itemId: matched?.id || null,
-      title: matched?.title || currentDetected.title,
+      shikimoriId: currentDetected.shikimoriId || null,
+      title: resolvedTitle || '',
       episode: ep,
-      total: matched?.total || null,
-      coverImage: currentDetected.coverImage,
-      createIfMissing: !isAuto && !matched,
+      total: matched?.total || resolvedShikiInfo?.total || null,
+      coverImage: resolvedShikiInfo?.image || currentDetected.coverImage,
+      createIfMissing: !matched && (hasVerifiedShiki || !isAuto),
       force: !isAuto,
     };
 
@@ -287,13 +310,14 @@
       autoTimer = null;
     }
     const matched = getSelectedAnime();
-    // Auto-sync ONLY when matched to a real FitPulse anime AND episode was explicitly detected
-    if (!currentDetected || !matched || currentDetected.episode == null) return;
+    const hasVerifiedShiki = Boolean(currentDetected?.shikimoriId);
+    // Auto-sync when matched to an existing FitPulse anime OR verified Shikimori ID, with explicit episode
+    if (!currentDetected || (!matched && !hasVerifiedShiki) || currentDetected.episode == null) return;
 
     const ep = getActiveEpisode();
-    if (matched.progress >= ep) return; // Already at or past this episode
+    if (matched && matched.progress >= ep) return;
 
-    const key = `${matched.id.toLowerCase()}::${ep}`;
+    const key = `${(matched?.id || `shiki-${currentDetected.shikimoriId}`).toString().toLowerCase()}::${ep}`;
     chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
       if (chrome.runtime.lastError || !state?.ok) return;
       if (!state.autoSync) return;
@@ -344,7 +368,12 @@
 
     const emptyOpt = document.createElement('option');
     emptyOpt.value = '';
-    emptyOpt.textContent = currentDetected.title ? `+ Новое: ${currentDetected.title.slice(0, 18)}` : 'Выбери аниме…';
+    const autoLabel = resolvedShikiInfo?.title || currentDetected.title;
+    emptyOpt.textContent = autoLabel
+      ? `+ Новое: ${autoLabel.slice(0, 18)}`
+      : currentDetected.shikimoriId
+      ? `+ Авто #${currentDetected.shikimoriId}`
+      : 'Выбери аниме…';
     select.appendChild(emptyOpt);
 
     for (const item of animeList) {
@@ -416,22 +445,49 @@
   }
 
   let lastSignature = '';
+  let lastResolvedShikiId = null;
+
   function tickDetect() {
     const next = detectFromPage();
-    const sig = next ? `${next.pageKey}::${next.title}::${next.episode}` : '';
+    const sig = next ? `${next.pageKey}::${next.shikimoriId}::${next.title}::${next.episode}` : '';
     if (sig !== lastSignature) {
       lastSignature = sig;
       currentDetected = next;
       manualEpisode = null;
       statusText = '';
       if (next) {
-        const best = findBestMatch(next);
+        if (next.shikimoriId !== lastResolvedShikiId) {
+          resolvedShikiInfo = null;
+          lastResolvedShikiId = next.shikimoriId;
+        }
+        const best = findBestMatch(next, resolvedShikiInfo);
         selectedItemId = best ? best.id : '';
+        renderPill();
+        scheduleAutoSync();
+
+        if (next.shikimoriId && !resolvedShikiInfo) {
+          const requestedId = next.shikimoriId;
+          chrome.runtime.sendMessage(
+            { type: 'FITPULSE_RESOLVE_SHIKIMORI', shikimoriId: requestedId },
+            (res) => {
+              if (chrome.runtime.lastError || !res?.ok || !res.info) return;
+              if (currentDetected?.shikimoriId !== requestedId) return;
+              resolvedShikiInfo = res.info;
+              if (!selectedItemId) {
+                const reMatched = findBestMatch(currentDetected, resolvedShikiInfo);
+                if (reMatched) selectedItemId = reMatched.id;
+              }
+              renderPill();
+              scheduleAutoSync();
+            }
+          );
+        }
       } else {
+        resolvedShikiInfo = null;
+        lastResolvedShikiId = null;
         selectedItemId = '';
+        renderPill();
       }
-      renderPill();
-      scheduleAutoSync();
     }
   }
 

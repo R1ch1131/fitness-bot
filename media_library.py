@@ -57,7 +57,8 @@ class MediaInput(BaseModel):
 
 class EpisodeSyncInput(BaseModel):
     item_id: str | None = Field(default=None, max_length=100)
-    title: str = Field(min_length=1, max_length=200)
+    shikimori_id: int | None = Field(default=None, gt=0, le=10_000_000)
+    title: str = Field(default='', max_length=200)
     episode: int = Field(ge=1, le=5000)
     total: int | None = Field(default=None, gt=0, le=5000)
     cover_image: str | None = Field(default=None, max_length=2000)
@@ -338,20 +339,57 @@ class MediaLibrary:
         def _norm(text: str) -> str:
             return ''.join(c for c in unicodedata.normalize('NFKC', text).casefold() if c.isalnum())
 
+        shiki_meta = None
+        if payload.shikimori_id:
+            try:
+                from shikimori_client import get_anime_by_id
+                shiki_meta = get_anime_by_id(payload.shikimori_id)
+            except Exception as err:
+                print(f'[Shikimori] Lookup {payload.shikimori_id} note: {type(err).__name__}')
+
         with self.lock:
             items = self.items()
             now = datetime.now(timezone.utc).isoformat()
-            clean_title = payload.title.strip()
-            target_norm = _norm(clean_title)
+            clean_title = (
+                (shiki_meta.get('title') if shiki_meta else '')
+                or payload.title.strip()
+            ).strip()
+            target_norms = {
+                _norm(t)
+                for t in (
+                    clean_title,
+                    shiki_meta.get('original_title', '') if shiki_meta else '',
+                    payload.title.strip(),
+                )
+                if t and _norm(t) not in {'', 'yanima', 'yanimaplayer', 'player', 'плеер', 'главная'}
+            }
 
-            if not payload.item_id and target_norm in {'yanima', 'yanimaplayer', 'player', 'плеер', 'главная'}:
+            if not payload.item_id and not payload.shikimori_id and not target_norms:
                 raise HTTPException(422, 'Не удалось определить название аниме со страницы плеера.')
 
             existing = None
             if payload.item_id:
                 existing = next((item for item in items if item['id'] == payload.item_id and item['kind'] == 'anime'), None)
 
-            if existing is None and target_norm:
+            if existing is None and payload.shikimori_id:
+                existing = next(
+                    (
+                        item
+                        for item in items
+                        if item['kind'] == 'anime'
+                        and (
+                            item.get('shikimori_id') == payload.shikimori_id
+                            or (
+                                isinstance(item.get('catalog'), dict)
+                                and item['catalog'].get('source') == 'Shikimori'
+                                and str(item['catalog'].get('external_id')) == str(payload.shikimori_id)
+                            )
+                        )
+                    ),
+                    None,
+                )
+
+            if existing is None and target_norms:
                 for item in items:
                     if item['kind'] != 'anime':
                         continue
@@ -363,18 +401,39 @@ class MediaLibrary:
                         if cat.get('original_title'):
                             candidates.append(_norm(str(cat['original_title'])))
                     candidates = [c for c in candidates if c]
-                    if target_norm in candidates or any(
-                        len(c) >= 4 and (c in target_norm or target_norm in c) for c in candidates
+                    if any(
+                        t == c or (len(c) >= 4 and len(t) >= 4 and (c in t or t in c))
+                        for t in target_norms
+                        for c in candidates
                     ):
                         existing = item
                         break
 
+            resolved_total = (shiki_meta.get('total') if shiki_meta else None) or payload.total
+            resolved_cover = (shiki_meta.get('image') if shiki_meta else None) or payload.cover_image
+
             if existing is None:
-                if not payload.create_if_missing:
-                    raise HTTPException(404, f'Аниме «{clean_title}» не найдено в FitPulse. Выбери его из списка или добавь сначала в FitPulse.')
-                total = payload.total
+                if not payload.create_if_missing or not clean_title:
+                    raise HTTPException(404, f'Аниме «{clean_title or payload.shikimori_id}» не найдено в FitPulse.')
+                total = resolved_total
                 progress = min(payload.episode, total) if total else payload.episode
                 status = 'finished' if (total and progress >= total) else 'active'
+                catalog_obj = (
+                    CatalogInfo(
+                        source='Shikimori',
+                        external_id=str(shiki_meta['shikimori_id']),
+                        title=shiki_meta['title'],
+                        original_title=shiki_meta.get('original_title') or '',
+                        image=shiki_meta.get('image'),
+                        year=shiki_meta.get('year') or '',
+                        genres=shiki_meta.get('genres') or [],
+                        description=shiki_meta.get('description') or '',
+                        episodes=shiki_meta.get('total'),
+                        score=shiki_meta.get('score'),
+                    )
+                    if shiki_meta
+                    else None
+                )
                 new_item = {
                     **MediaInput(
                         title=clean_title,
@@ -382,18 +441,20 @@ class MediaLibrary:
                         status=status,
                         progress=progress,
                         total=total,
-                        cover_image=payload.cover_image,
+                        cover_image=resolved_cover,
+                        catalog=catalog_obj,
                     ).model_dump(),
                     'id': str(uuid4()),
                     'created_at': now,
                     'updated_at': now,
+                    **({'shikimori_id': payload.shikimori_id} if payload.shikimori_id else {}),
                 }
                 items.append(new_item)
                 self._save(items)
                 return {'status': 'ok', 'action': 'added', 'item': new_item}
 
             old_progress = int(existing.get('progress') or 0)
-            merged_total = existing.get('total') or payload.total
+            merged_total = existing.get('total') or resolved_total
             next_progress = payload.episode if payload.force else max(old_progress, payload.episode)
             if merged_total and next_progress > merged_total:
                 next_progress = merged_total
@@ -408,15 +469,18 @@ class MediaLibrary:
                 next_progress != old_progress
                 or merged_total != existing.get('total')
                 or next_status != existing.get('status')
+                or (payload.shikimori_id and existing.get('shikimori_id') != payload.shikimori_id)
             )
-            if not existing.get('cover_image') and not (isinstance(existing.get('catalog'), dict) and existing['catalog'].get('image')) and payload.cover_image:
-                existing['cover_image'] = payload.cover_image
+            if not existing.get('cover_image') and not (isinstance(existing.get('catalog'), dict) and existing['catalog'].get('image')) and resolved_cover:
+                existing['cover_image'] = resolved_cover
                 changed = True
 
             if changed:
                 existing['progress'] = next_progress
                 existing['total'] = merged_total
                 existing['status'] = next_status
+                if payload.shikimori_id:
+                    existing['shikimori_id'] = payload.shikimori_id
                 existing['updated_at'] = now
                 self._save(items)
                 return {'status': 'ok', 'action': 'updated', 'item': existing}
@@ -498,6 +562,15 @@ def sync_shikimori(username: str = Query(default='', max_length=100)):
     from shikimori_client import get_user_anime_rates
     nick, entries = get_user_anime_rates(username)
     return library.sync_shikimori(nick, entries)
+
+
+@router.get('/shikimori/anime/{anime_id}')
+def resolve_shikimori_anime(anime_id: int):
+    from shikimori_client import get_anime_by_id
+    info = get_anime_by_id(anime_id)
+    if not info:
+        raise HTTPException(404, 'Аниме не найдено в Shikimori')
+    return info
 
 
 @router.post('/anime/episode')

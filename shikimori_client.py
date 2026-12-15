@@ -1,16 +1,21 @@
 """Public Shikimori.io API client for syncing watched anime lists into FitPulse."""
 import json
 import os
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, List, Tuple
+from threading import Lock
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
 SHIKIMORI_BASE = "https://shikimori.io"
 DEFAULT_SHIKIMORI_USERNAME = "R1ch1131"
 USER_AGENT = "FitPulse/1.0 (https://github.com/R1ch1131/fitness-bot)"
+
+_anime_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
+_anime_cache_lock = Lock()
 
 STATUS_MAP = {
     "watching": "active",
@@ -49,6 +54,59 @@ def _full_image_url(anime: Dict[str, Any]) -> str | None:
     if raw.startswith("http://") or raw.startswith("https://"):
         return raw
     return f"{SHIKIMORI_BASE}{raw}"
+
+
+def get_anime_by_id(anime_id: int) -> Optional[Dict[str, Any]]:
+    """Fetches and caches (24h) official Shikimori anime metadata by numeric ID (matches Yanima /play/{id})."""
+    if not isinstance(anime_id, int) or anime_id <= 0:
+        return None
+    now = time.monotonic()
+    with _anime_cache_lock:
+        cached = _anime_cache.get(anime_id)
+        if cached and now - cached[0] < 24 * 3600:
+            return dict(cached[1])
+
+    raw = _shiki_get(f"/api/animes/{anime_id}")
+    if not isinstance(raw, dict) or not raw.get("id"):
+        return None
+
+    ru_title = (raw.get("russian") or "").strip()
+    orig_title = (raw.get("name") or "").strip()
+    title = ru_title or orig_title
+    if not title:
+        return None
+
+    episodes_total = raw.get("episodes") or raw.get("episodes_aired") or None
+    if isinstance(episodes_total, int) and episodes_total <= 0:
+        episodes_total = None
+
+    genres = [
+        (g.get("russian") or g.get("name") or "").strip()
+        for g in (raw.get("genres") or [])
+        if isinstance(g, dict) and (g.get("russian") or g.get("name"))
+    ]
+    raw_score = raw.get("score")
+    try:
+        shiki_score = float(raw_score) if raw_score else None
+    except (TypeError, ValueError):
+        shiki_score = None
+
+    info = {
+        "shikimori_id": int(raw["id"]),
+        "title": title,
+        "original_title": orig_title,
+        "total": episodes_total,
+        "image": _full_image_url(raw),
+        "year": str(raw.get("aired_on") or "")[:4],
+        "genres": genres[:8],
+        "description": (raw.get("description") or "").strip(),
+        "score": shiki_score if (shiki_score and 0 <= shiki_score <= 10) else None,
+    }
+    with _anime_cache_lock:
+        if len(_anime_cache) >= 256:
+            _anime_cache.pop(next(iter(_anime_cache)))
+        _anime_cache[anime_id] = (now, info)
+    return dict(info)
 
 
 def get_user_anime_rates(username: str = "") -> Tuple[str, List[Dict[str, Any]]]:

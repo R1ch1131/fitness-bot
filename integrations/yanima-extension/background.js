@@ -35,6 +35,7 @@ async function fetchFitPulseAnimeList() {
       .filter((it) => it && it.kind === 'anime')
       .map((it) => ({
         id: it.id,
+        shikimori_id: it.shikimori_id || (it.catalog?.source === 'Shikimori' ? Number(it.catalog?.external_id) || null : null),
         title: it.title,
         original_title: it.catalog?.original_title || '',
         catalog_title: it.catalog?.title || '',
@@ -63,6 +64,30 @@ async function savePageBinding(pageKey, itemId) {
   return next;
 }
 
+async function resolveShikimoriAnime(shikimoriId) {
+  const idNum = Number(shikimoriId);
+  if (!Number.isFinite(idNum) || idNum <= 0) return null;
+  const cacheKey = `shiki_meta_${idNum}`;
+  const stored = await chrome.storage.local.get(cacheKey);
+  if (stored[cacheKey]) return stored[cacheKey];
+
+  const cfg = await getConfig();
+  try {
+    const res = await fetch(`${cfg.serverUrl}/api/media/shikimori/anime/${idNum}`, {
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return null;
+    const info = await res.json();
+    if (info && info.title) {
+      await chrome.storage.local.set({ [cacheKey]: info });
+      return info;
+    }
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
 async function sendEpisodeToFitPulse(payload) {
   const cfg = await getConfig();
   const res = await fetch(`${cfg.serverUrl}/api/media/anime/episode`, {
@@ -70,7 +95,8 @@ async function sendEpisodeToFitPulse(payload) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       item_id: payload.itemId || null,
-      title: payload.title,
+      shikimori_id: payload.shikimoriId ? Number(payload.shikimoriId) : null,
+      title: payload.title || '',
       episode: Number(payload.episode),
       total: payload.total ? Number(payload.total) : null,
       cover_image: payload.coverImage || null,
@@ -160,6 +186,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     savePageBinding(message.pageKey, message.itemId)
       .then((pageBindings) => sendResponse({ ok: true, pageBindings }))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (message.type === 'FITPULSE_RESOLVE_SHIKIMORI') {
+    resolveShikimoriAnime(message.shikimoriId)
+      .then((info) => sendResponse({ ok: Boolean(info), info }))
+      .catch(() => sendResponse({ ok: false, info: null }));
     return true;
   }
 
