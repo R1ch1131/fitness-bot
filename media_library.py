@@ -56,10 +56,13 @@ class MediaInput(BaseModel):
 
 
 class EpisodeSyncInput(BaseModel):
+    item_id: str | None = Field(default=None, max_length=100)
     title: str = Field(min_length=1, max_length=200)
     episode: int = Field(ge=1, le=5000)
     total: int | None = Field(default=None, gt=0, le=5000)
     cover_image: str | None = Field(default=None, max_length=2000)
+    create_if_missing: bool = Field(default=True)
+    force: bool = Field(default=False)
 
 
 class MediaBackupItem(MediaInput):
@@ -341,22 +344,34 @@ class MediaLibrary:
             clean_title = payload.title.strip()
             target_norm = _norm(clean_title)
 
+            if not payload.item_id and target_norm in {'yanima', 'yanimaplayer', 'player', 'плеер', 'главная'}:
+                raise HTTPException(422, 'Не удалось определить название аниме со страницы плеера.')
+
             existing = None
-            for item in items:
-                if item['kind'] != 'anime':
-                    continue
-                candidates = [_norm(item['title'])]
-                cat = item.get('catalog')
-                if isinstance(cat, dict):
-                    if cat.get('title'):
-                        candidates.append(_norm(str(cat['title'])))
-                    if cat.get('original_title'):
-                        candidates.append(_norm(str(cat['original_title'])))
-                if target_norm and target_norm in candidates:
-                    existing = item
-                    break
+            if payload.item_id:
+                existing = next((item for item in items if item['id'] == payload.item_id and item['kind'] == 'anime'), None)
+
+            if existing is None and target_norm:
+                for item in items:
+                    if item['kind'] != 'anime':
+                        continue
+                    candidates = [_norm(item['title'])]
+                    cat = item.get('catalog')
+                    if isinstance(cat, dict):
+                        if cat.get('title'):
+                            candidates.append(_norm(str(cat['title'])))
+                        if cat.get('original_title'):
+                            candidates.append(_norm(str(cat['original_title'])))
+                    candidates = [c for c in candidates if c]
+                    if target_norm in candidates or any(
+                        len(c) >= 4 and (c in target_norm or target_norm in c) for c in candidates
+                    ):
+                        existing = item
+                        break
 
             if existing is None:
+                if not payload.create_if_missing:
+                    raise HTTPException(404, f'Аниме «{clean_title}» не найдено в FitPulse. Выбери его из списка или добавь сначала в FitPulse.')
                 total = payload.total
                 progress = min(payload.episode, total) if total else payload.episode
                 status = 'finished' if (total and progress >= total) else 'active'
@@ -379,14 +394,14 @@ class MediaLibrary:
 
             old_progress = int(existing.get('progress') or 0)
             merged_total = existing.get('total') or payload.total
-            next_progress = max(old_progress, payload.episode)
+            next_progress = payload.episode if payload.force else max(old_progress, payload.episode)
             if merged_total and next_progress > merged_total:
                 next_progress = merged_total
 
             next_status = existing.get('status', 'active')
             if merged_total and next_progress >= merged_total:
                 next_status = 'finished'
-            elif next_status == 'planned':
+            elif next_status == 'planned' or (payload.force and next_status == 'finished' and (not merged_total or next_progress < merged_total)):
                 next_status = 'active'
 
             changed = (

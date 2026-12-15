@@ -5,14 +5,62 @@ async function getConfig() {
     serverUrl: DEFAULT_SERVER,
     autoSync: true,
     syncedKeys: {},
+    pageBindings: {},
+    cachedAnimeList: [],
     lastSynced: null,
   });
   return {
     serverUrl: (data.serverUrl || DEFAULT_SERVER).replace(/\/+$/, ''),
     autoSync: data.autoSync !== false,
     syncedKeys: data.syncedKeys || {},
+    pageBindings: data.pageBindings || {},
+    cachedAnimeList: Array.isArray(data.cachedAnimeList) ? data.cachedAnimeList : [],
     lastSynced: data.lastSynced || null,
   };
+}
+
+async function fetchFitPulseAnimeList() {
+  const cfg = await getConfig();
+  try {
+    const res = await fetch(`${cfg.serverUrl}/api/media`, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    const text = await res.text();
+    const json = text ? JSON.parse(text) : null;
+    if (!res.ok || !Array.isArray(json?.items)) {
+      return cfg.cachedAnimeList;
+    }
+    const animeList = json.items
+      .filter((it) => it && it.kind === 'anime')
+      .map((it) => ({
+        id: it.id,
+        title: it.title,
+        original_title: it.catalog?.original_title || '',
+        catalog_title: it.catalog?.title || '',
+        status: it.status,
+        progress: Number(it.progress || 0),
+        total: it.total != null ? Number(it.total) : null,
+      }))
+      .sort((a, b) => {
+        const p = { active: 0, planned: 1, finished: 2 };
+        return (p[a.status] ?? 9) - (p[b.status] ?? 9) || a.title.localeCompare(b.title, 'ru');
+      });
+
+    await chrome.storage.local.set({ cachedAnimeList: animeList });
+    return animeList;
+  } catch {
+    return cfg.cachedAnimeList;
+  }
+}
+
+async function savePageBinding(pageKey, itemId) {
+  const cfg = await getConfig();
+  const next = { ...cfg.pageBindings };
+  if (itemId) next[pageKey] = itemId;
+  else delete next[pageKey];
+  await chrome.storage.local.set({ pageBindings: next });
+  return next;
 }
 
 async function sendEpisodeToFitPulse(payload) {
@@ -21,10 +69,13 @@ async function sendEpisodeToFitPulse(payload) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      item_id: payload.itemId || null,
       title: payload.title,
       episode: Number(payload.episode),
       total: payload.total ? Number(payload.total) : null,
       cover_image: payload.coverImage || null,
+      create_if_missing: Boolean(payload.createIfMissing),
+      force: Boolean(payload.force),
     }),
   });
 
@@ -40,24 +91,52 @@ async function sendEpisodeToFitPulse(payload) {
     throw new Error(json?.detail || `Ошибка сервера (${res.status})`);
   }
 
-  const key = `${payload.title.trim().toLowerCase()}::${payload.episode}`;
+  const savedItem = json?.item;
+  const key = `${(savedItem?.id || payload.itemId || payload.title).toString().toLowerCase()}::${payload.episode}`;
   const nextSynced = { ...cfg.syncedKeys, [key]: Date.now() };
-  // Keep last 200 synced episode markers
   const entries = Object.entries(nextSynced).sort((a, b) => b[1] - a[1]).slice(0, 200);
   const lastSynced = {
-    title: payload.title,
-    episode: Number(payload.episode),
-    total: payload.total || null,
+    itemId: savedItem?.id || payload.itemId || null,
+    title: savedItem?.title || payload.title,
+    episode: Number(savedItem?.progress ?? payload.episode),
+    total: savedItem?.total ?? payload.total ?? null,
     action: json?.action || 'updated',
     at: new Date().toISOString(),
   };
 
+  // Update cached anime progress right away
+  let updatedList = cfg.cachedAnimeList;
+  if (savedItem?.id) {
+    const exists = updatedList.some((a) => a.id === savedItem.id);
+    if (exists) {
+      updatedList = updatedList.map((a) =>
+        a.id === savedItem.id
+          ? { ...a, progress: Number(savedItem.progress || 0), total: savedItem.total ?? a.total, status: savedItem.status }
+          : a
+      );
+    } else {
+      updatedList = [
+        {
+          id: savedItem.id,
+          title: savedItem.title,
+          original_title: savedItem.catalog?.original_title || '',
+          catalog_title: savedItem.catalog?.title || '',
+          status: savedItem.status,
+          progress: Number(savedItem.progress || 0),
+          total: savedItem.total ?? null,
+        },
+        ...updatedList,
+      ];
+    }
+  }
+
   await chrome.storage.local.set({
     syncedKeys: Object.fromEntries(entries),
     lastSynced,
+    cachedAnimeList: updatedList,
   });
 
-  return { ok: true, action: json?.action || 'updated', item: json?.item, lastSynced };
+  return { ok: true, action: json?.action || 'updated', item: savedItem, lastSynced, animeList: updatedList };
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -67,6 +146,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendEpisodeToFitPulse(message.payload)
       .then((result) => sendResponse(result))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Ошибка сети' }));
+    return true;
+  }
+
+  if (message.type === 'FITPULSE_GET_ANIME_LIST') {
+    fetchFitPulseAnimeList()
+      .then((animeList) => sendResponse({ ok: true, animeList }))
+      .catch((err) => sendResponse({ ok: false, error: String(err), animeList: [] }));
+    return true;
+  }
+
+  if (message.type === 'FITPULSE_SAVE_BINDING') {
+    savePageBinding(message.pageKey, message.itemId)
+      .then((pageBindings) => sendResponse({ ok: true, pageBindings }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 

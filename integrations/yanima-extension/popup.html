@@ -6,7 +6,7 @@
   <style>
     body {
       margin: 0;
-      width: 300px;
+      width: 310px;
       background: #101714;
       color: #e6eee8;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -23,7 +23,7 @@
       margin-bottom: 10px;
     }
     label { display: block; font-size: 11px; color: #a4b8aa; margin-bottom: 4px; }
-    input[type="text"], input[type="number"] {
+    input[type="text"], input[type="number"], select {
       width: 100%;
       box-sizing: border-box;
       background: #101714;
@@ -57,11 +57,13 @@
 </head>
 <body>
   <h1><span>⚡</span> FitPulse · Yanima</h1>
-  <p class="sub">Синхронизация серий напрямую в твой FitPulse</p>
+  <p class="sub">Обновляет серии в твоём существующем списке аниме FitPulse</p>
 
   <div class="card">
-    <label for="title">Аниме на вкладке</label>
-    <input id="title" type="text" placeholder="Открой страницу аниме на yanima.space" />
+    <label for="animeSelect">Твоё аниме в FitPulse</label>
+    <select id="animeSelect">
+      <option value="">Загружаем список…</option>
+    </select>
     <div class="row">
       <div style="flex:1">
         <label for="episode">Серия</label>
@@ -72,7 +74,7 @@
         <input id="total" type="number" min="1" placeholder="?" />
       </div>
     </div>
-    <button id="syncBtn">Записать в FitPulse</button>
+    <button id="syncBtn">Обновить серию в FitPulse</button>
     <div class="status" id="status"></div>
   </div>
 

@@ -1,20 +1,41 @@
 (() => {
-  const AUTO_SYNC_DELAY_MS = 180_000; // 3 minutes watching an episode -> auto-save to FitPulse
+  // Never run inside embedded iframes (e.g. player iframe)
+  if (window.top !== window.self) return;
+
+  const AUTO_SYNC_DELAY_MS = 180_000; // 3 minutes on an episode -> auto-update matched FitPulse anime
+  const IGNORED_TITLES = new Set(['yanima', 'yanima player', 'player', 'плеер', 'главная', 'каталог', 'расписание']);
+
+  let animeList = [];
+  let pageBindings = {};
   let currentDetected = null;
+  let selectedItemId = ''; // '' = unmatched (won't auto-create garbage!)
   let manualEpisode = null;
   let autoTimer = null;
   let pillEl = null;
   let isSyncing = false;
   let statusText = '';
 
+  function norm(str) {
+    return (str || '').toLowerCase().normalize('NFKC').replace(/[^a-zа-яё0-9]/gi, '');
+  }
+
   function cleanTitle(raw) {
     if (!raw) return '';
-    return raw
+    const cleaned = raw
       .replace(/\s*[—–|-]\s*Yanima.*$/i, '')
       .replace(/\s*смотреть\s+онлайн.*$/i, '')
       .replace(/\s*\d+\s*сери[яию].*$/i, '')
       .replace(/\s+/g, ' ')
       .trim();
+    if (!cleaned || IGNORED_TITLES.has(cleaned.toLowerCase()) || /^yanima\b/i.test(cleaned)) {
+      return '';
+    }
+    return cleaned;
+  }
+
+  function getPageKey() {
+    // Stable key per anime page (strip query/hash so episode changes keep the same binding)
+    return window.location.pathname.replace(/\/episode[-/]\d+.*$/i, '').replace(/\/+$/, '') || '/';
   }
 
   function parseEpisodeNumber(text) {
@@ -24,69 +45,88 @@
       text.match(/(\d{1,4})\s*(?:сери[яию]|эпизод|эп\.?)/i);
     if (m) {
       const n = parseInt(m[1], 10);
-      return Number.isFinite(n) && n >= 1 && n <= 5000 ? n : null;
+      return Number.isFinite(n) && n >= 1 && n <= 2000 ? n : null;
     }
     return null;
   }
 
+  function extractRealTitle() {
+    // Try all visible headings & breadcrumbs, skipping "Yanima player"
+    const selectors = [
+      'main h1',
+      'article h1',
+      'h1',
+      '[class*="anime"][class*="title"]',
+      '[class*="Anime"][class*="Title"]',
+      'main h2',
+    ];
+    for (const sel of selectors) {
+      const nodes = document.querySelectorAll(sel);
+      for (const node of nodes) {
+        const t = cleanTitle(node.textContent);
+        if (t.length >= 2) return t;
+      }
+    }
+    const ogTitle = cleanTitle(
+      document.querySelector('meta[property="og:title"]')?.getAttribute('content')
+    );
+    if (ogTitle.length >= 2) return ogTitle;
+
+    return cleanTitle(document.title);
+  }
+
   function detectFromPage() {
-    // Only show on anime/watch pages, not home/settings/profile
-    const path = window.location.pathname || '';
+    const path = window.location.pathname || '/';
     if (
       path === '/' ||
-      /^\/(settings|profile|schedule|news|auth|login|register|subscription)/i.test(path)
+      /^\/(settings|profile|schedule|news|auth|login|register|subscription|catalog|search)/i.test(path)
     ) {
       return null;
     }
 
-    // 1. Title from H1 or og:title
-    const h1 = document.querySelector('h1');
-    const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content');
-    const title = cleanTitle(h1?.textContent || ogTitle || document.title);
-    if (!title || title.length < 2) return null;
-
-    // 2. Cover from og:image
+    const title = extractRealTitle();
     const ogImg = document.querySelector('meta[property="og:image"]')?.getAttribute('content');
     const coverImage = ogImg && /^https:\/\//i.test(ogImg) ? ogImg : null;
 
-    // 3. Episode number from URL query/hash/path -> active DOM elements -> page title
+    // Only accept explicit episode indicators (URL params/path or episode-labeled active element)
     let episode = null;
     const params = new URLSearchParams(window.location.search);
     for (const key of ['episode', 'ep', 'e', 'series', 'num']) {
       const val = params.get(key);
       if (val && /^\d{1,4}$/.test(val)) {
-        episode = parseInt(val, 10);
-        break;
+        const n = parseInt(val, 10);
+        if (n >= 1 && n <= 2000) {
+          episode = n;
+          break;
+        }
       }
     }
 
     if (!episode) {
       const urlMatch = window.location.href.match(/(?:episode|ep|series|seriya)[\/=\-_](\d{1,4})/i);
-      if (urlMatch) episode = parseInt(urlMatch[1], 10);
+      if (urlMatch) {
+        const n = parseInt(urlMatch[1], 10);
+        if (n >= 1 && n <= 2000) episode = n;
+      }
     }
 
     if (!episode) {
-      const activeSelectors = [
-        '[aria-current="true"]',
-        '[aria-selected="true"]',
-        '[data-active="true"]',
-        'button.active',
-        'a.active',
-        '[class*="episode"][class*="active"]',
-        '[class*="Episode"][class*="active"]',
-        '[class*="series"][class*="active"]',
+      const epSelectors = [
+        '[class*="episode"][aria-current="true"]',
+        '[class*="episode"][data-active="true"]',
+        '[class*="episode"].active',
+        '[class*="Episode"].active',
+        '[class*="series"].active',
       ];
-      for (const sel of activeSelectors) {
-        const nodes = document.querySelectorAll(sel);
-        for (const node of nodes) {
-          const txt = (node.textContent || '').trim();
-          const parsed = parseEpisodeNumber(txt) || (/^\d{1,4}$/.test(txt) ? parseInt(txt, 10) : null);
-          if (parsed && parsed >= 1 && parsed <= 5000) {
-            episode = parsed;
-            break;
-          }
+      for (const sel of epSelectors) {
+        const node = document.querySelector(sel);
+        if (!node) continue;
+        const txt = (node.textContent || '').trim();
+        const parsed = parseEpisodeNumber(txt) || (/^\d{1,4}$/.test(txt) ? parseInt(txt, 10) : null);
+        if (parsed && parsed >= 1 && parsed <= 2000) {
+          episode = parsed;
+          break;
         }
-        if (episode) break;
       }
     }
 
@@ -94,25 +134,78 @@
       episode = parseEpisodeNumber(document.title);
     }
 
-    // 4. Total episodes from page text (e.g. "12 серий", "5 / 12", "из 12")
-    let total = null;
-    const bodySnippet = (document.body?.innerText || '').slice(0, 6000);
-    const totalMatch =
-      bodySnippet.match(/(?:эпизод(?:ы|ов)?|серий?)\s*[:\-]?\s*(?:\d+\s*(?:из|\/)\s*)?(\d{1,4})/i) ||
-      bodySnippet.match(/\b\d{1,4}\s*\/\s*(\d{1,4})\s*(?:сер|эп)/i);
-    if (totalMatch) {
-      const t = parseInt(totalMatch[1], 10);
-      if (Number.isFinite(t) && t >= 1 && t <= 5000) total = t;
-    }
-
+    // Grab page text snippet for fuzzy matching against your FitPulse list
+    const slugTokens = norm(decodeURIComponent(path).replace(/\d+/g, ''));
     return {
+      pageKey: getPageKey(),
       title,
-      episode: episode || 1,
-      episodeAutoDetected: episode !== null,
-      total,
+      slugTokens,
+      episode,
       coverImage,
       url: window.location.href,
     };
+  }
+
+  function findBestMatch(detected) {
+    if (!detected || !animeList.length) return null;
+
+    // 1. Saved manual binding for this Yanima page URL
+    const boundId = pageBindings[detected.pageKey];
+    if (boundId) {
+      const bound = animeList.find((a) => a.id === boundId);
+      if (bound) return bound;
+    }
+
+    // 2. Match against extracted title or URL slug (checks Russian + English original_title)
+    const targetTitleNorm = norm(detected.title);
+    const slugNorm = detected.slugTokens || '';
+
+    for (const item of animeList) {
+      const names = [item.title, item.original_title, item.catalog_title]
+        .map(norm)
+        .filter((s) => s.length >= 3);
+
+      if (targetTitleNorm && names.some((n) => n === targetTitleNorm || targetTitleNorm.includes(n) || n.includes(targetTitleNorm))) {
+        return item;
+      }
+      if (slugNorm && names.some((n) => n.length >= 4 && slugNorm.includes(n))) {
+        return item;
+      }
+    }
+
+    // 3. Fallback: scan top of page text for any of your active FitPulse anime titles
+    const topTextNorm = norm((document.body?.innerText || '').slice(0, 2500));
+    const activeFirst = [...animeList].sort((a, b) => (a.status === 'active' ? -1 : 1));
+    for (const item of activeFirst) {
+      const names = [item.title, item.original_title].map(norm).filter((s) => s.length >= 4);
+      if (names.some((n) => topTextNorm.includes(n))) {
+        return item;
+      }
+    }
+
+    return null;
+  }
+
+  function getSelectedAnime() {
+    if (!selectedItemId) return null;
+    return animeList.find((a) => a.id === selectedItemId) || null;
+  }
+
+  function getActiveEpisode() {
+    if (manualEpisode != null) return manualEpisode;
+    const matched = getSelectedAnime();
+    if (currentDetected?.episode != null) {
+      // Sanity check: if matched anime has a known total and detected episode exceeds it, fall back to next episode
+      if (matched?.total && currentDetected.episode > matched.total) {
+        return Math.min(matched.total, (matched.progress || 0) + 1);
+      }
+      return currentDetected.episode;
+    }
+    if (matched) {
+      const next = (matched.progress || 0) + 1;
+      return matched.total ? Math.min(matched.total, next) : next;
+    }
+    return 1;
   }
 
   function ensurePill() {
@@ -126,15 +219,15 @@
       zIndex: '2147483640',
       display: 'flex',
       alignItems: 'center',
-      gap: '8px',
-      background: 'rgba(16, 23, 20, 0.94)',
+      gap: '7px',
+      background: 'rgba(16, 23, 20, 0.95)',
       color: '#e6eee8',
       border: '1px solid #33473b',
       borderRadius: '16px',
-      padding: '8px 12px',
+      padding: '8px 10px',
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       fontSize: '12px',
-      boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+      boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
       backdropFilter: 'blur(8px)',
     });
     document.body.appendChild(pillEl);
@@ -148,37 +241,44 @@
     }
   }
 
-  function getActiveEpisode() {
-    if (manualEpisode != null) return manualEpisode;
-    return currentDetected?.episode || 1;
-  }
-
   function syncNow(isAuto = false) {
     if (!currentDetected || isSyncing) return;
+    const matched = getSelectedAnime();
     const ep = getActiveEpisode();
+
+    // Never auto-create a brand new anime from unknown page titles!
+    if (!matched && (isAuto || !currentDetected.title)) {
+      statusText = 'Выбери аниме из списка';
+      renderPill();
+      return;
+    }
+
     const payload = {
-      title: currentDetected.title,
+      itemId: matched?.id || null,
+      title: matched?.title || currentDetected.title,
       episode: ep,
-      total: currentDetected.total,
+      total: matched?.total || null,
       coverImage: currentDetected.coverImage,
+      createIfMissing: !isAuto && !matched,
+      force: !isAuto,
     };
 
     isSyncing = true;
     statusText = isAuto ? 'Автозапись…' : 'Сохраняем…';
     renderPill();
 
-    chrome.runtime.sendMessage(
-      { type: 'FITPULSE_SYNC_EPISODE', payload },
-      (res) => {
-        isSyncing = false;
-        if (chrome.runtime.lastError || !res?.ok) {
-          statusText = res?.error || 'Ошибка связи';
-        } else {
-          statusText = `✓ Записано (${ep} сер.)`;
-        }
-        renderPill();
+    chrome.runtime.sendMessage({ type: 'FITPULSE_SYNC_EPISODE', payload }, (res) => {
+      isSyncing = false;
+      if (chrome.runtime.lastError || !res?.ok) {
+        statusText = res?.error || 'Ошибка связи';
+      } else {
+        if (Array.isArray(res.animeList)) animeList = res.animeList;
+        if (res.item?.id) selectedItemId = res.item.id;
+        statusText = `✓ ${res.item?.title || payload.title}: ${res.item?.progress ?? ep} сер.`;
+        manualEpisode = null;
       }
-    );
+      renderPill();
+    });
   }
 
   function scheduleAutoSync() {
@@ -186,85 +286,20 @@
       clearTimeout(autoTimer);
       autoTimer = null;
     }
-    if (!currentDetected || !currentDetected.episodeAutoDetected) return;
+    const matched = getSelectedAnime();
+    // Auto-sync ONLY when matched to a real FitPulse anime AND episode was explicitly detected
+    if (!currentDetected || !matched || currentDetected.episode == null) return;
 
     const ep = getActiveEpisode();
-    const key = `${currentDetected.title.trim().toLowerCase()}::${ep}`;
+    if (matched.progress >= ep) return; // Already at or past this episode
 
+    const key = `${matched.id.toLowerCase()}::${ep}`;
     chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
       if (chrome.runtime.lastError || !state?.ok) return;
       if (!state.autoSync) return;
-      if (state.syncedKeys && state.syncedKeys[key]) {
-        statusText = `✓ Уже в FitPulse (${ep} сер.)`;
-        renderPill();
-        return;
-      }
+      if (state.syncedKeys && state.syncedKeys[key]) return;
       autoTimer = setTimeout(() => syncNow(true), AUTO_SYNC_DELAY_MS);
     });
-  }
-
-  function renderPill() {
-    if (!currentDetected) {
-      removePill();
-      return;
-    }
-    const el = ensurePill();
-    const ep = getActiveEpisode();
-    el.innerHTML = '';
-
-    const badge = document.createElement('span');
-    badge.textContent = '⚡';
-    badge.style.color = '#79c5a6';
-    badge.style.fontWeight = '700';
-
-    const label = document.createElement('span');
-    label.textContent = statusText || `${currentDetected.title.slice(0, 22)}${currentDetected.title.length > 22 ? '…' : ''}`;
-    label.style.maxWidth = '155px';
-    label.style.overflow = 'hidden';
-    label.style.textOverflow = 'ellipsis';
-    label.style.whiteSpace = 'nowrap';
-    label.style.color = statusText.startsWith('✓') ? '#79c5a6' : '#e6eee8';
-
-    const minusBtn = document.createElement('button');
-    minusBtn.textContent = '−';
-    Object.assign(minusBtn.style, miniBtnStyle);
-    minusBtn.onclick = () => {
-      manualEpisode = Math.max(1, getActiveEpisode() - 1);
-      statusText = '';
-      renderPill();
-    };
-
-    const epText = document.createElement('strong');
-    epText.textContent = `${ep} сер.`;
-    epText.style.color = '#d7ad76';
-    epText.style.minWidth = '42px';
-    epText.style.textAlign = 'center';
-
-    const plusBtn = document.createElement('button');
-    plusBtn.textContent = '+';
-    Object.assign(plusBtn.style, miniBtnStyle);
-    plusBtn.onclick = () => {
-      manualEpisode = getActiveEpisode() + 1;
-      statusText = '';
-      renderPill();
-    };
-
-    const saveBtn = document.createElement('button');
-    saveBtn.textContent = isSyncing ? '…' : 'В FitPulse';
-    saveBtn.disabled = isSyncing;
-    Object.assign(saveBtn.style, {
-      background: '#79c5a6',
-      color: '#10261b',
-      border: 'none',
-      borderRadius: '10px',
-      padding: '5px 10px',
-      fontSize: '12px',
-      fontWeight: '700',
-      cursor: 'pointer',
-    });
-    saveBtn.onclick = () => syncNow(false);
-
-    el.append(badge, label, minusBtn, epText, plusBtn, saveBtn);
   }
 
   const miniBtnStyle = {
@@ -280,31 +315,162 @@
     lineHeight: '1',
   };
 
+  function renderPill() {
+    if (!currentDetected) {
+      removePill();
+      return;
+    }
+    const el = ensurePill();
+    const ep = getActiveEpisode();
+    const matched = getSelectedAnime();
+    el.innerHTML = '';
+
+    const badge = document.createElement('span');
+    badge.textContent = '⚡';
+    badge.style.color = '#79c5a6';
+
+    // Dropdown of user's real FitPulse anime (so it ALWAYS updates the exact card!)
+    const select = document.createElement('select');
+    Object.assign(select.style, {
+      background: '#19221f',
+      color: '#e6eee8',
+      border: '1px solid #33473b',
+      borderRadius: '9px',
+      padding: '4px 6px',
+      fontSize: '12px',
+      maxWidth: '165px',
+      cursor: 'pointer',
+    });
+
+    const emptyOpt = document.createElement('option');
+    emptyOpt.value = '';
+    emptyOpt.textContent = currentDetected.title ? `+ Новое: ${currentDetected.title.slice(0, 18)}` : 'Выбери аниме…';
+    select.appendChild(emptyOpt);
+
+    for (const item of animeList) {
+      const opt = document.createElement('option');
+      opt.value = item.id;
+      const prog = item.total ? `${item.progress}/${item.total}` : `${item.progress}`;
+      opt.textContent = `${item.title} (${prog})`;
+      if (item.id === selectedItemId) opt.selected = true;
+      select.appendChild(opt);
+    }
+
+    select.onchange = () => {
+      selectedItemId = select.value;
+      manualEpisode = null;
+      statusText = '';
+      chrome.runtime.sendMessage(
+        { type: 'FITPULSE_SAVE_BINDING', pageKey: currentDetected.pageKey, itemId: selectedItemId },
+        (res) => {
+          if (res?.pageBindings) pageBindings = res.pageBindings;
+        }
+      );
+      renderPill();
+      scheduleAutoSync();
+    };
+
+    const minusBtn = document.createElement('button');
+    minusBtn.textContent = '−';
+    Object.assign(minusBtn.style, miniBtnStyle);
+    minusBtn.onclick = () => {
+      manualEpisode = Math.max(1, getActiveEpisode() - 1);
+      statusText = '';
+      renderPill();
+    };
+
+    const epText = document.createElement('strong');
+    epText.textContent = `${ep} сер.`;
+    epText.style.color = '#d7ad76';
+    epText.style.minWidth = '46px';
+    epText.style.textAlign = 'center';
+
+    const plusBtn = document.createElement('button');
+    plusBtn.textContent = '+';
+    Object.assign(plusBtn.style, miniBtnStyle);
+    plusBtn.onclick = () => {
+      const next = getActiveEpisode() + 1;
+      manualEpisode = matched?.total ? Math.min(matched.total, next) : next;
+      statusText = '';
+      renderPill();
+    };
+
+    const saveBtn = document.createElement('button');
+    saveBtn.textContent = isSyncing ? '…' : statusText.startsWith('✓') ? '✓ ОК' : 'В FitPulse';
+    saveBtn.title = statusText || 'Обновить серию в FitPulse';
+    saveBtn.disabled = isSyncing;
+    Object.assign(saveBtn.style, {
+      background: statusText.startsWith('✓') ? '#243b2d' : '#79c5a6',
+      color: statusText.startsWith('✓') ? '#79c5a6' : '#10261b',
+      border: statusText.startsWith('✓') ? '1px solid #79c5a6' : 'none',
+      borderRadius: '10px',
+      padding: '5px 10px',
+      fontSize: '12px',
+      fontWeight: '700',
+      cursor: 'pointer',
+      whiteSpace: 'nowrap',
+    });
+    saveBtn.onclick = () => syncNow(false);
+
+    el.append(badge, select, minusBtn, epText, plusBtn, saveBtn);
+  }
+
   let lastSignature = '';
   function tickDetect() {
     const next = detectFromPage();
-    const sig = next ? `${next.title}::${next.episode}::${next.episodeAutoDetected}` : '';
+    const sig = next ? `${next.pageKey}::${next.title}::${next.episode}` : '';
     if (sig !== lastSignature) {
       lastSignature = sig;
       currentDetected = next;
       manualEpisode = null;
       statusText = '';
+      if (next) {
+        const best = findBestMatch(next);
+        selectedItemId = best ? best.id : '';
+      } else {
+        selectedItemId = '';
+      }
       renderPill();
       scheduleAutoSync();
     }
   }
 
-  // Respond to popup queries
+  function bootstrap() {
+    chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
+      if (!chrome.runtime.lastError && state?.ok) {
+        pageBindings = state.pageBindings || {};
+        if (Array.isArray(state.cachedAnimeList)) animeList = state.cachedAnimeList;
+      }
+      chrome.runtime.sendMessage({ type: 'FITPULSE_GET_ANIME_LIST' }, (res) => {
+        if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.animeList)) {
+          animeList = res.animeList;
+        }
+        lastSignature = '';
+        tickDetect();
+      });
+    });
+  }
+
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'FITPULSE_PAGE_INFO') {
+      const matched = getSelectedAnime();
       sendResponse({
-        detected: currentDetected ? { ...currentDetected, episode: getActiveEpisode() } : null,
+        detected: currentDetected
+          ? {
+              ...currentDetected,
+              itemId: matched?.id || '',
+              matchedTitle: matched?.title || '',
+              episode: getActiveEpisode(),
+              total: matched?.total || null,
+            }
+          : null,
+        animeList,
       });
       return true;
     }
     return false;
   });
 
-  tickDetect();
+  bootstrap();
   setInterval(tickDetect, 2500);
 })();

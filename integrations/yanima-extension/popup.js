@@ -1,10 +1,41 @@
-const titleEl = document.getElementById('title');
+const selectEl = document.getElementById('animeSelect');
 const epEl = document.getElementById('episode');
 const totalEl = document.getElementById('total');
 const statusEl = document.getElementById('status');
 const autoSyncEl = document.getElementById('autoSync');
 const serverUrlEl = document.getElementById('serverUrl');
-let detectedCover = null;
+
+let animeList = [];
+let detectedPageKey = '';
+
+function populateSelect(list, selectedId) {
+  animeList = list || [];
+  selectEl.innerHTML = '';
+  if (!animeList.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = 'Список аниме пуст';
+    selectEl.appendChild(opt);
+    return;
+  }
+  for (const item of animeList) {
+    const opt = document.createElement('option');
+    opt.value = item.id;
+    const prog = item.total ? `${item.progress}/${item.total}` : `${item.progress}`;
+    opt.textContent = `${item.title} (${prog})`;
+    if (item.id === selectedId) opt.selected = true;
+    selectEl.appendChild(opt);
+  }
+}
+
+selectEl.addEventListener('change', () => {
+  const chosen = animeList.find((a) => a.id === selectEl.value);
+  if (chosen) {
+    const nextEp = (chosen.progress || 0) + 1;
+    epEl.value = String(chosen.total ? Math.min(chosen.total, nextEp) : nextEp);
+    totalEl.value = chosen.total ? String(chosen.total) : '';
+  }
+});
 
 chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
   if (!state?.ok) return;
@@ -15,37 +46,64 @@ chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
   }
 });
 
-chrome.tabs?.query({ active: true, currentWindow: true }, (tabs) => {
-  const tab = tabs?.[0];
-  if (!tab?.id) return;
-  chrome.tabs.sendMessage(tab.id, { type: 'FITPULSE_PAGE_INFO' }, (res) => {
-    if (chrome.runtime.lastError || !res?.detected) return;
-    titleEl.value = res.detected.title || '';
-    epEl.value = String(res.detected.episode || 1);
-    if (res.detected.total) totalEl.value = String(res.detected.total);
-    detectedCover = res.detected.coverImage || null;
+chrome.runtime.sendMessage({ type: 'FITPULSE_GET_ANIME_LIST' }, (listRes) => {
+  const freshList = listRes?.animeList || [];
+  chrome.tabs?.query({ active: true, currentWindow: true }, (tabs) => {
+    const tab = tabs?.[0];
+    if (!tab?.id) {
+      populateSelect(freshList, freshList[0]?.id || '');
+      return;
+    }
+    chrome.tabs.sendMessage(tab.id, { type: 'FITPULSE_PAGE_INFO' }, (res) => {
+      if (chrome.runtime.lastError || !res?.detected) {
+        const first = freshList[0];
+        populateSelect(freshList, first?.id || '');
+        if (first) {
+          epEl.value = String(first.total ? Math.min(first.total, (first.progress || 0) + 1) : (first.progress || 0) + 1);
+          totalEl.value = first.total ? String(first.total) : '';
+        }
+        return;
+      }
+      detectedPageKey = res.detected.pageKey || '';
+      const chosenId = res.detected.itemId || freshList[0]?.id || '';
+      populateSelect(freshList, chosenId);
+      epEl.value = String(res.detected.episode || 1);
+      if (res.detected.total) totalEl.value = String(res.detected.total);
+    });
   });
 });
 
 document.getElementById('syncBtn').addEventListener('click', () => {
-  const title = titleEl.value.trim();
+  const itemId = selectEl.value;
+  const chosen = animeList.find((a) => a.id === itemId);
   const episode = parseInt(epEl.value, 10);
   const total = totalEl.value.trim() ? parseInt(totalEl.value, 10) : null;
-  if (!title || !Number.isFinite(episode) || episode < 1) {
-    statusEl.textContent = 'Укажи название и номер серии.';
+  if (!chosen || !Number.isFinite(episode) || episode < 1) {
+    statusEl.textContent = 'Выбери аниме из списка и укажи номер серии.';
     return;
   }
-  statusEl.textContent = 'Отправляем в FitPulse…';
+  if (detectedPageKey) {
+    chrome.runtime.sendMessage({ type: 'FITPULSE_SAVE_BINDING', pageKey: detectedPageKey, itemId: chosen.id });
+  }
+  statusEl.textContent = 'Обновляем в FitPulse…';
   chrome.runtime.sendMessage(
     {
       type: 'FITPULSE_SYNC_EPISODE',
-      payload: { title, episode, total, coverImage: detectedCover },
+      payload: {
+        itemId: chosen.id,
+        title: chosen.title,
+        episode,
+        total,
+        createIfMissing: false,
+        force: true,
+      },
     },
     (res) => {
       if (chrome.runtime.lastError || !res?.ok) {
-        statusEl.textContent = res?.error || 'Не удалось сохранить.';
+        statusEl.textContent = res?.error || 'Не удалось обновить.';
       } else {
-        statusEl.textContent = `✓ Сохранено: ${title} (${episode} сер.)`;
+        if (Array.isArray(res.animeList)) populateSelect(res.animeList, chosen.id);
+        statusEl.textContent = `✓ ${chosen.title}: ${res.item?.progress ?? episode} сер.`;
       }
     }
   );
