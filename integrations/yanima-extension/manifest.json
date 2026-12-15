@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FitPulse · Yanima Sync",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Сопоставляет аниме на yanima.space с твоим списком FitPulse и обновляет серии без дублей.",
   "permissions": ["storage"],
   "host_permissions": [

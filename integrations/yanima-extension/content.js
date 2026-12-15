@@ -513,8 +513,8 @@
       if (el.children.length > 1) continue;
       const txt = (el.textContent || '').trim();
       if (/^продолжить просмотр$/i.test(txt)) {
-        // Walk up to the section block wrapping the heading + row
-        return el.closest('section') || el.parentElement || el;
+        const container = el.closest('section') || el.parentElement || el;
+        return { container, headingEl: el };
       }
     }
     return null;
@@ -527,30 +527,35 @@
       return;
     }
 
-    const ongoingOrMissing = animeUpdates.filter((u) => {
-      if (u.is_ongoing) return true;
-      return false;
-    });
+    const ongoingOrMissing = animeUpdates.filter((u) => Boolean(u.is_ongoing));
 
     if (!ongoingOrMissing.length) {
       removeHomeStrip();
       return;
     }
 
-    const anchor = findContinueWatchingAnchor();
-    if (!anchor || !anchor.parentElement) return;
+    const found = findContinueWatchingAnchor();
+    if (!found || !found.container.parentElement) return;
+    const { container: anchor, headingEl } = found;
+
+    // Match the exact horizontal inset of Yanima's own "Продолжить просмотр" heading
+    const parentRect = anchor.parentElement.getBoundingClientRect();
+    const headingRect = headingEl.getBoundingClientRect();
+    const computedSidePad = Math.max(24, Math.min(72, Math.round(headingRect.left - parentRect.left)));
 
     let strip = document.getElementById('fitpulse-continue-strip');
     if (!strip) {
       strip = document.createElement('section');
       strip.id = 'fitpulse-continue-strip';
-      Object.assign(strip.style, {
-        margin: '0 0 24px 0',
-        padding: '0',
-        fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
-      });
       anchor.insertAdjacentElement('beforebegin', strip);
     }
+    Object.assign(strip.style, {
+      margin: '16px 0 28px 0',
+      padding: `0 ${computedSidePad}px`,
+      boxSizing: 'border-box',
+      width: '100%',
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+    });
     homeStripEl = strip;
     strip.innerHTML = '';
 
@@ -559,51 +564,57 @@
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'space-between',
-      marginBottom: '12px',
+      marginBottom: '14px',
+      gap: '12px',
     });
 
     const titleWrap = document.createElement('div');
-    Object.assign(titleWrap.style, { display: 'flex', alignItems: 'center', gap: '8px' });
+    Object.assign(titleWrap.style, { display: 'flex', alignItems: 'center', gap: '10px' });
 
     const heading = document.createElement('h2');
     heading.textContent = 'Вышли новые серии';
     Object.assign(heading.style, {
       margin: '0',
-      fontSize: '18px',
+      fontSize: '21px',
       fontWeight: '700',
       color: '#ffffff',
+      letterSpacing: '-0.2px',
     });
 
     const tag = document.createElement('span');
     tag.textContent = '⚡ FitPulse';
     Object.assign(tag.style, {
-      fontSize: '11px',
+      fontSize: '12px',
       fontWeight: '700',
       color: '#79c5a6',
-      background: 'rgba(36, 59, 45, 0.85)',
-      border: '1px solid rgba(121, 197, 166, 0.4)',
+      background: 'rgba(36, 59, 45, 0.9)',
+      border: '1px solid rgba(121, 197, 166, 0.45)',
       borderRadius: '999px',
-      padding: '2px 8px',
+      padding: '3px 10px',
     });
     titleWrap.append(heading, tag);
 
     const refreshBtn = document.createElement('button');
     refreshBtn.textContent = '↻ Обновить';
     Object.assign(refreshBtn.style, {
-      background: 'transparent',
-      border: '1px solid rgba(255,255,255,0.16)',
-      color: '#c7d4cb',
-      borderRadius: '9px',
-      padding: '4px 9px',
-      fontSize: '11px',
+      background: 'rgba(255,255,255,0.06)',
+      border: '1px solid rgba(255,255,255,0.18)',
+      color: '#dce6df',
+      borderRadius: '10px',
+      padding: '6px 12px',
+      fontSize: '12px',
+      fontWeight: '600',
       cursor: 'pointer',
+      flexShrink: '0',
     });
     refreshBtn.onclick = () => {
-      refreshBtn.textContent = '…';
+      refreshBtn.textContent = 'Обновляем…';
       chrome.runtime.sendMessage({ type: 'FITPULSE_GET_UPDATES', force: true }, (res) => {
         if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.updates)) {
           animeUpdates = res.updates;
           renderHomeContinueStrip();
+        } else {
+          refreshBtn.textContent = '↻ Обновить';
         }
       });
     };
@@ -612,9 +623,9 @@
     const row = document.createElement('div');
     Object.assign(row.style, {
       display: 'flex',
-      gap: '12px',
+      gap: '14px',
       overflowX: 'auto',
-      paddingBottom: '4px',
+      paddingBottom: '6px',
     });
 
     for (const item of ongoingOrMissing) {
@@ -622,17 +633,17 @@
       card.href = item.play_url;
       Object.assign(card.style, {
         position: 'relative',
-        flex: '0 0 232px',
-        height: '130px',
-        borderRadius: '14px',
+        flex: '0 0 282px',
+        height: '156px',
+        borderRadius: '16px',
         overflow: 'hidden',
         textDecoration: 'none',
         background: '#19221f',
-        border: '1px solid rgba(121, 197, 166, 0.42)',
+        border: '1px solid rgba(121, 197, 166, 0.45)',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        padding: '11px 12px',
+        padding: '14px 16px',
         boxSizing: 'border-box',
         transition: 'transform 0.15s ease',
       });
@@ -649,7 +660,7 @@
           width: '100%',
           height: '100%',
           objectFit: 'cover',
-          opacity: '0.52',
+          opacity: '0.54',
           pointerEvents: 'none',
         });
         card.appendChild(bg);
@@ -659,7 +670,7 @@
       Object.assign(scrim.style, {
         position: 'absolute',
         inset: '0',
-        background: 'linear-gradient(180deg, rgba(12,16,14,0.72) 0%, rgba(12,16,14,0.28) 45%, rgba(12,16,14,0.92) 100%)',
+        background: 'linear-gradient(180deg, rgba(12,16,14,0.74) 0%, rgba(12,16,14,0.28) 45%, rgba(12,16,14,0.94) 100%)',
         pointerEvents: 'none',
       });
       card.appendChild(scrim);
@@ -671,16 +682,16 @@
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'flex-start',
-        gap: '6px',
+        gap: '8px',
       });
 
       const titleEl = document.createElement('div');
       titleEl.textContent = item.title;
       Object.assign(titleEl.style, {
-        fontSize: '13px',
+        fontSize: '15px',
         fontWeight: '700',
         color: '#ffffff',
-        lineHeight: '1.25',
+        lineHeight: '1.3',
         overflow: 'hidden',
         display: '-webkit-box',
         WebkitLineClamp: '2',
@@ -693,10 +704,10 @@
         flexShrink: '0',
         background: '#79c5a6',
         color: '#10261b',
-        fontSize: '11px',
+        fontSize: '12px',
         fontWeight: '800',
-        borderRadius: '8px',
-        padding: '2px 7px',
+        borderRadius: '9px',
+        padding: '3px 9px',
       });
       topRow.append(titleEl, newPill);
 
@@ -706,7 +717,7 @@
         zIndex: '1',
         display: 'flex',
         flexDirection: 'column',
-        gap: '5px',
+        gap: '7px',
       });
 
       const epLine = document.createElement('div');
@@ -715,16 +726,16 @@
           ? `▶ ${item.next_episode} эпизод · новая серия`
           : `▶ ${item.next_episode} эпизод · новые ${item.next_episode}–${item.aired}`;
       Object.assign(epLine.style, {
-        fontSize: '12px',
+        fontSize: '15px',
         fontWeight: '700',
-        color: '#e6eee8',
+        color: '#f2f7f3',
       });
 
       const barTrack = document.createElement('div');
       Object.assign(barTrack.style, {
-        height: '3px',
-        borderRadius: '3px',
-        background: 'rgba(255,255,255,0.2)',
+        height: '4px',
+        borderRadius: '4px',
+        background: 'rgba(255,255,255,0.22)',
         overflow: 'hidden',
       });
       const barFill = document.createElement('div');
@@ -820,6 +831,11 @@
       if (!chrome.runtime.lastError && state?.ok) {
         pageBindings = state.pageBindings || {};
         if (Array.isArray(state.cachedAnimeList)) animeList = state.cachedAnimeList;
+        // Render cached new-episode cards IMMEDIATELY (0ms delay), then refresh silently in background!
+        if (Array.isArray(state.cachedAnimeUpdates) && state.cachedAnimeUpdates.length) {
+          animeUpdates = state.cachedAnimeUpdates;
+          renderHomeContinueStrip();
+        }
       }
       chrome.runtime.sendMessage({ type: 'FITPULSE_GET_ANIME_LIST' }, (res) => {
         if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.animeList)) {

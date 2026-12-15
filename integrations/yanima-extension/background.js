@@ -7,6 +7,7 @@ async function getConfig() {
     syncedKeys: {},
     pageBindings: {},
     cachedAnimeList: [],
+    cachedAnimeUpdates: [],
     lastSynced: null,
   });
   return {
@@ -15,6 +16,7 @@ async function getConfig() {
     syncedKeys: data.syncedKeys || {},
     pageBindings: data.pageBindings || {},
     cachedAnimeList: Array.isArray(data.cachedAnimeList) ? data.cachedAnimeList : [],
+    cachedAnimeUpdates: Array.isArray(data.cachedAnimeUpdates) ? data.cachedAnimeUpdates : [],
     lastSynced: data.lastSynced || null,
   };
 }
