@@ -2,7 +2,8 @@
   // Never run inside embedded iframes (e.g. player iframe)
   if (window.top !== window.self) return;
 
-  const AUTO_SYNC_DELAY_MS = 180_000; // 3 minutes on an episode -> auto-update matched FitPulse anime
+  const AUTO_SYNC_DELAY_MS = 12 * 60_000; // 12 min watching current episode -> fallback auto-save for last episode of session
+  const MIN_WATCH_BEFORE_SWITCH_MS = 15_000; // Must stay >=15s on episode N before switching to N+1 counts N as watched
   const IGNORED_TITLES = new Set(['yanima', 'yanima player', 'player', 'плеер', 'главная', 'каталог', 'расписание']);
 
   let animeList = [];
@@ -12,6 +13,7 @@
   let selectedItemId = ''; // '' = unmatched (or new anime via verified Shikimori ID)
   let manualEpisode = null;
   let autoTimer = null;
+  let activeSession = null; // { pageKey, shikimoriId, itemId, title, total, coverImage, episode, startedAt }
   let pillEl = null;
   let homeStripEl = null;
   let animeUpdates = [];
@@ -250,6 +252,36 @@
     }
   }
 
+  function syncPayload(payload, isAuto = false, displayEp = payload.episode) {
+    if (isSyncing) return;
+    isSyncing = true;
+    statusText = isAuto ? `Автозачёт ${displayEp} сер.…` : 'Сохраняем…';
+    renderPill();
+
+    chrome.runtime.sendMessage({ type: 'FITPULSE_SYNC_EPISODE', payload }, (res) => {
+      isSyncing = false;
+      if (chrome.runtime.lastError || !res?.ok) {
+        statusText = res?.error || 'Ошибка связи';
+      } else {
+        if (Array.isArray(res.animeList)) animeList = res.animeList;
+        if (res.item?.id && (!currentDetected || !selectedItemId || payload.shikimoriId === currentDetected.shikimoriId)) {
+          selectedItemId = res.item.id;
+        }
+        statusText = isAuto
+          ? `✓ Засчитана ${displayEp} сер.`
+          : `✓ ${res.item?.title || payload.title}: ${res.item?.progress ?? displayEp} сер.`;
+        manualEpisode = null;
+        // Refresh home updates cache in background so homepage strip stays in sync
+        chrome.runtime.sendMessage({ type: 'FITPULSE_GET_UPDATES', force: true }, (uRes) => {
+          if (!chrome.runtime.lastError && uRes?.ok && Array.isArray(uRes.updates)) {
+            animeUpdates = uRes.updates;
+          }
+        });
+      }
+      renderPill();
+    });
+  }
+
   function syncNow(isAuto = false) {
     if (!currentDetected || isSyncing) return;
     const matched = getSelectedAnime();
@@ -276,21 +308,49 @@
       forceNew: !matched && !isAuto,
     };
 
-    isSyncing = true;
-    statusText = isAuto ? 'Автозапись…' : 'Сохраняем…';
-    renderPill();
+    syncPayload(payload, isAuto, ep);
+  }
 
-    chrome.runtime.sendMessage({ type: 'FITPULSE_SYNC_EPISODE', payload }, (res) => {
-      isSyncing = false;
-      if (chrome.runtime.lastError || !res?.ok) {
-        statusText = res?.error || 'Ошибка связи';
-      } else {
-        if (Array.isArray(res.animeList)) animeList = res.animeList;
-        if (res.item?.id) selectedItemId = res.item.id;
-        statusText = `✓ ${res.item?.title || payload.title}: ${res.item?.progress ?? ep} сер.`;
-        manualEpisode = null;
-      }
-      renderPill();
+  function maybeAutoCompletePreviousEpisode(prevSession, nextDetected) {
+    if (!prevSession || !nextDetected) return;
+    if (prevSession.episode == null || nextDetected.episode == null) return;
+    // Must be the same anime and advancing to a higher episode (e.g. 5 -> 6)
+    const sameAnime =
+      (prevSession.shikimoriId && prevSession.shikimoriId === nextDetected.shikimoriId) ||
+      prevSession.pageKey === nextDetected.pageKey;
+    if (!sameAnime) return;
+    if (nextDetected.episode <= prevSession.episode) return;
+
+    const watchedMs = Date.now() - prevSession.startedAt;
+    if (watchedMs < MIN_WATCH_BEFORE_SWITCH_MS) return;
+
+    const matched =
+      (prevSession.itemId && animeList.find((a) => a.id === prevSession.itemId)) || null;
+    if (!matched && !prevSession.shikimoriId) return;
+    if (matched && matched.progress >= prevSession.episode) return;
+
+    const finishedEp = prevSession.episode;
+    const key = `${(matched?.id || `shiki-${prevSession.shikimoriId}`).toString().toLowerCase()}::${finishedEp}`;
+
+    chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
+      if (chrome.runtime.lastError || !state?.ok || !state.autoSync) return;
+      if (state.syncedKeys && state.syncedKeys[key]) return;
+
+      syncPayload(
+        {
+          itemId: matched?.id || null,
+          shikimoriId: prevSession.shikimoriId || null,
+          title: matched?.title || prevSession.title || '',
+          episode: finishedEp,
+          total: matched?.total || prevSession.total || null,
+          coverImage: prevSession.coverImage || null,
+          createIfMissing: !matched && Boolean(prevSession.shikimoriId),
+          force: false,
+          forceNew: false,
+        },
+        true,
+        finishedEp
+      );
     });
   }
 
@@ -692,6 +752,7 @@
     const next = detectFromPage();
     const sig = next ? `${next.pageKey}::${next.shikimoriId}::${next.title}::${next.episode}` : '';
     if (sig !== lastSignature) {
+      const prevSession = activeSession;
       lastSignature = sig;
       currentDetected = next;
       manualEpisode = null;
@@ -703,6 +764,21 @@
         }
         const best = findBestMatch(next, resolvedShikiInfo);
         selectedItemId = best ? best.id : '';
+
+        // If user just switched from episode N -> N+1 on the same anime, mark episode N watched immediately!
+        maybeAutoCompletePreviousEpisode(prevSession, next);
+
+        activeSession = {
+          pageKey: next.pageKey,
+          shikimoriId: next.shikimoriId,
+          itemId: selectedItemId || null,
+          title: best?.title || resolvedShikiInfo?.title || next.title,
+          total: best?.total || resolvedShikiInfo?.total || null,
+          coverImage: resolvedShikiInfo?.image || next.coverImage,
+          episode: next.episode,
+          startedAt: Date.now(),
+        };
+
         renderPill();
         scheduleAutoSync();
 
@@ -718,12 +794,19 @@
                 const reMatched = findBestMatch(currentDetected, resolvedShikiInfo);
                 if (reMatched) selectedItemId = reMatched.id;
               }
+              if (activeSession && activeSession.shikimoriId === requestedId) {
+                activeSession.itemId = selectedItemId || activeSession.itemId;
+                activeSession.title = resolvedShikiInfo.title || activeSession.title;
+                activeSession.total = resolvedShikiInfo.total || activeSession.total;
+                activeSession.coverImage = resolvedShikiInfo.image || activeSession.coverImage;
+              }
               renderPill();
               scheduleAutoSync();
             }
           );
         }
       } else {
+        activeSession = null;
         resolvedShikiInfo = null;
         lastResolvedShikiId = null;
         selectedItemId = '';
@@ -775,5 +858,7 @@
   });
 
   bootstrap();
-  setInterval(tickDetect, 2500);
+  // Catch SPA episode switches within 1 second
+  window.addEventListener('popstate', tickDetect);
+  setInterval(tickDetect, 1000);
 })();
