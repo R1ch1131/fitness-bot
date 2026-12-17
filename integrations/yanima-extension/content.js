@@ -15,6 +15,8 @@
   let autoTimer = null;
   let activeSession = null; // { pageKey, shikimoriId, itemId, title, total, coverImage, episode, startedAt }
   let pillEl = null;
+  let toastTimer = null;
+  let dismissedNewKeys = new Set();
   let homeStripEl = null;
   let animeUpdates = [];
   let isSyncing = false;
@@ -225,20 +227,20 @@
     pillEl.id = 'fitpulse-yanima-pill';
     Object.assign(pillEl.style, {
       position: 'fixed',
-      right: '16px',
+      left: '16px',
       bottom: '16px',
       zIndex: '2147483640',
       display: 'flex',
       alignItems: 'center',
-      gap: '7px',
-      background: 'rgba(16, 23, 20, 0.95)',
+      gap: '8px',
+      background: 'rgba(16, 23, 20, 0.92)',
       color: '#e6eee8',
-      border: '1px solid #33473b',
-      borderRadius: '16px',
-      padding: '8px 10px',
+      border: '1px solid rgba(121, 197, 166, 0.4)',
+      borderRadius: '14px',
+      padding: '7px 11px',
       fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       fontSize: '12px',
-      boxShadow: '0 8px 24px rgba(0,0,0,0.5)',
+      boxShadow: '0 8px 22px rgba(0,0,0,0.45)',
       backdropFilter: 'blur(8px)',
     });
     document.body.appendChild(pillEl);
@@ -252,25 +254,42 @@
     }
   }
 
+  function showTransientStatus(text, durationMs = 3500) {
+    statusText = text;
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    renderPill();
+    toastTimer = setTimeout(() => {
+      toastTimer = null;
+      statusText = '';
+      renderPill();
+    }, durationMs);
+  }
+
   function syncPayload(payload, isAuto = false, displayEp = payload.episode) {
     if (isSyncing) return;
     isSyncing = true;
-    statusText = isAuto ? `Автозачёт ${displayEp} сер.…` : 'Сохраняем…';
+    statusText = isAuto ? `Автозачёт ${displayEp} сер.…` : 'Добавляем…';
     renderPill();
 
     chrome.runtime.sendMessage({ type: 'FITPULSE_SYNC_EPISODE', payload }, (res) => {
       isSyncing = false;
       if (chrome.runtime.lastError || !res?.ok) {
-        statusText = res?.error || 'Ошибка связи';
+        showTransientStatus(res?.error || '⚠ Ошибка связи с FitPulse', 4500);
       } else {
         if (Array.isArray(res.animeList)) animeList = res.animeList;
         if (res.item?.id && (!currentDetected || !selectedItemId || payload.shikimoriId === currentDetected.shikimoriId)) {
           selectedItemId = res.item.id;
         }
-        statusText = isAuto
-          ? `✓ Засчитана ${displayEp} сер.`
-          : `✓ ${res.item?.title || payload.title}: ${res.item?.progress ?? displayEp} сер.`;
         manualEpisode = null;
+        showTransientStatus(
+          isAuto
+            ? `✓ Засчитана ${displayEp} сер.`
+            : `✓ ${res.item?.title || payload.title} (${res.item?.progress ?? displayEp} сер.)`,
+          3500
+        );
         // Refresh home updates cache in background so homepage strip stays in sync
         chrome.runtime.sendMessage({ type: 'FITPULSE_GET_UPDATES', force: true }, (uRes) => {
           if (!chrome.runtime.lastError && uRes?.ok && Array.isArray(uRes.updates)) {
@@ -278,7 +297,6 @@
           }
         });
       }
-      renderPill();
     });
   }
 
@@ -376,129 +394,79 @@
     });
   }
 
-  const miniBtnStyle = {
-    background: '#1d2822',
-    color: '#e6eee8',
-    border: '1px solid #33473b',
-    borderRadius: '8px',
-    width: '24px',
-    height: '24px',
-    cursor: 'pointer',
-    fontSize: '13px',
-    fontWeight: '700',
-    lineHeight: '1',
-  };
-
   function renderPill() {
     if (!currentDetected) {
       removePill();
       return;
     }
-    const el = ensurePill();
-    const ep = getActiveEpisode();
+
     const matched = getSelectedAnime();
+    const hasToast = Boolean(statusText);
+    const showAddNewChip =
+      !matched &&
+      !isSyncing &&
+      !dismissedNewKeys.has(currentDetected.pageKey) &&
+      Boolean(resolvedShikiInfo?.title || currentDetected.title || currentDetected.shikimoriId);
+
+    // Stay completely invisible on tracked anime unless showing a brief auto-sync toast!
+    if (!hasToast && !showAddNewChip) {
+      removePill();
+      return;
+    }
+
+    const el = ensurePill();
     el.innerHTML = '';
 
     const badge = document.createElement('span');
     badge.textContent = '⚡';
     badge.style.color = '#79c5a6';
 
-    // Dropdown of user's real FitPulse anime (so it ALWAYS updates the exact card!)
-    const select = document.createElement('select');
-    Object.assign(select.style, {
-      background: '#19221f',
-      color: '#e6eee8',
-      border: '1px solid #33473b',
-      borderRadius: '9px',
-      padding: '4px 6px',
-      fontSize: '12px',
-      maxWidth: '165px',
-      cursor: 'pointer',
-    });
-
-    const emptyOpt = document.createElement('option');
-    emptyOpt.value = '';
-    const autoLabel = resolvedShikiInfo?.title || currentDetected.title;
-    emptyOpt.textContent = autoLabel
-      ? `+ Новое: ${autoLabel.slice(0, 18)}`
-      : currentDetected.shikimoriId
-      ? `+ Авто #${currentDetected.shikimoriId}`
-      : 'Выбери аниме…';
-    select.appendChild(emptyOpt);
-
-    for (const item of animeList) {
-      const opt = document.createElement('option');
-      opt.value = item.id;
-      const prog = item.total ? `${item.progress}/${item.total}` : `${item.progress}`;
-      opt.textContent = `${item.title} (${prog})`;
-      if (item.id === selectedItemId) opt.selected = true;
-      select.appendChild(opt);
+    if (hasToast) {
+      const msg = document.createElement('span');
+      msg.textContent = statusText;
+      msg.style.color = statusText.startsWith('⚠') ? '#f3b0b8' : '#d8efe3';
+      msg.style.fontWeight = '600';
+      el.append(badge, msg);
+      return;
     }
 
-    select.onchange = () => {
-      selectedItemId = select.value;
-      manualEpisode = null;
-      statusText = '';
-      chrome.runtime.sendMessage(
-        { type: 'FITPULSE_SAVE_BINDING', pageKey: currentDetected.pageKey, itemId: selectedItemId },
-        (res) => {
-          if (res?.pageBindings) pageBindings = res.pageBindings;
-        }
-      );
-      renderPill();
-      scheduleAutoSync();
-    };
+    // Minimal one-click button ONLY for brand-new anime not yet in FitPulse
+    const newTitle = resolvedShikiInfo?.title || currentDetected.title || `#${currentDetected.shikimoriId}`;
+    const shortTitle = newTitle.length > 26 ? `${newTitle.slice(0, 25)}…` : newTitle;
 
-    const minusBtn = document.createElement('button');
-    minusBtn.textContent = '−';
-    Object.assign(minusBtn.style, miniBtnStyle);
-    minusBtn.onclick = () => {
-      manualEpisode = Math.max(1, getActiveEpisode() - 1);
-      statusText = '';
-      renderPill();
-    };
-
-    const epText = document.createElement('strong');
-    epText.textContent = `${ep} сер.`;
-    epText.style.color = '#d7ad76';
-    epText.style.minWidth = '46px';
-    epText.style.textAlign = 'center';
-
-    const plusBtn = document.createElement('button');
-    plusBtn.textContent = '+';
-    Object.assign(plusBtn.style, miniBtnStyle);
-    plusBtn.onclick = () => {
-      const next = getActiveEpisode() + 1;
-      manualEpisode = matched?.total ? Math.min(matched.total, next) : next;
-      statusText = '';
-      renderPill();
-    };
-
-    const saveBtn = document.createElement('button');
-    const isErr = Boolean(statusText) && !statusText.startsWith('✓') && !isSyncing;
-    saveBtn.textContent = isSyncing
-      ? '…'
-      : statusText.startsWith('✓')
-      ? '✓ ОК'
-      : isErr
-      ? '⚠ Повторить'
-      : 'В FitPulse';
-    saveBtn.title = statusText || 'Обновить серию в FitPulse';
-    saveBtn.disabled = isSyncing;
-    Object.assign(saveBtn.style, {
-      background: statusText.startsWith('✓') ? '#243b2d' : isErr ? '#4b252b' : '#79c5a6',
-      color: statusText.startsWith('✓') ? '#79c5a6' : isErr ? '#f3b0b8' : '#10261b',
-      border: statusText.startsWith('✓') ? '1px solid #79c5a6' : isErr ? '1px solid #e1949c' : 'none',
-      borderRadius: '10px',
+    const addBtn = document.createElement('button');
+    addBtn.textContent = `+ В FitPulse: ${shortTitle}`;
+    Object.assign(addBtn.style, {
+      background: '#79c5a6',
+      color: '#10261b',
+      border: 'none',
+      borderRadius: '9px',
       padding: '5px 10px',
       fontSize: '12px',
       fontWeight: '700',
       cursor: 'pointer',
       whiteSpace: 'nowrap',
     });
-    saveBtn.onclick = () => syncNow(false);
+    addBtn.onclick = () => syncNow(false);
 
-    el.append(badge, select, minusBtn, epText, plusBtn, saveBtn);
+    const closeBtn = document.createElement('button');
+    closeBtn.textContent = '×';
+    closeBtn.title = 'Скрыть';
+    Object.assign(closeBtn.style, {
+      background: 'transparent',
+      color: '#91a797',
+      border: 'none',
+      fontSize: '16px',
+      lineHeight: '1',
+      cursor: 'pointer',
+      padding: '0 2px',
+    });
+    closeBtn.onclick = () => {
+      dismissedNewKeys.add(currentDetected.pageKey);
+      renderPill();
+    };
+
+    el.append(badge, addBtn, closeBtn);
   }
 
   function removeHomeStrip() {
