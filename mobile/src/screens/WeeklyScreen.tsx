@@ -17,6 +17,7 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { api } from '../api';
 import {
+  DAY_KEYS,
   formatClockOmsk,
   formatShortDateRu,
   formatSleepDuration,
@@ -47,6 +48,34 @@ const FORECAST_TEXT: Record<string, string> = {
 const fmtKg = (v: number | null | undefined) =>
   v == null ? '—' : v.toFixed(1).replace('.', ',');
 
+const formatCompactHours = (minutes: number | null | undefined): string => {
+  if (minutes == null || minutes <= 0) return '—';
+  const rounded = Math.round(minutes);
+  const h = Math.floor(rounded / 60);
+  const m = String(rounded % 60).padStart(2, '0');
+  return `${h}:${m}`;
+};
+
+const formatLongDateRu = (isoDate: string): string => {
+  const ms = Date.parse(`${isoDate}T12:00:00Z`);
+  if (Number.isNaN(ms)) return isoDate;
+  return new Date(ms).toLocaleDateString('ru-RU', {
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'UTC',
+  });
+};
+
+const formatNightWeekdayRu = (isoDate: string): string => {
+  const ms = Date.parse(`${isoDate}T12:00:00Z`);
+  if (Number.isNaN(ms)) return '';
+  const wd = new Date(ms).toLocaleDateString('ru-RU', {
+    weekday: 'long',
+    timeZone: 'UTC',
+  });
+  return `НОЧЬ НА ${wd.toUpperCase()}`;
+};
+
 export const WeeklyScreen: React.FC<Props> = ({
   data,
   selectedWeek,
@@ -66,6 +95,8 @@ export const WeeklyScreen: React.FC<Props> = ({
   const [sleep, setSleep] = useState<SleepResponse | null>(null);
   const [sleepLoading, setSleepLoading] = useState(false);
   const [sleepError, setSleepError] = useState('');
+  const [selectedSleepDate, setSelectedSleepDate] = useState<string | null>(null);
+  const [sleepDetailsOpen, setSleepDetailsOpen] = useState(true);
 
   const weekStart = data?.period_start || selectedWeek || currentWeekStart;
   const weekEnd = data?.period_end || shiftIsoDate(weekStart, 6);
@@ -144,6 +175,12 @@ export const WeeklyScreen: React.FC<Props> = ({
 
   const forecast = data?.goal_forecast;
   const nights = [...(sleep?.nights || [])].sort((a, b) => b.date.localeCompare(a.date));
+  const weekDaysIso = Array.from({ length: 7 }, (_, i) => shiftIsoDate(weekStart, i));
+  const activeSleepDate =
+    selectedSleepDate && weekDaysIso.includes(selectedSleepDate)
+      ? selectedSleepDate
+      : nights[0]?.date || weekStart;
+  const activeNight = nights.find((n) => n.date === activeSleepDate) || null;
 
   return (
     <KeyboardAvoidingView
@@ -328,12 +365,8 @@ export const WeeklyScreen: React.FC<Props> = ({
               <Ionicons name="moon-outline" size={18} color={colors.sleep} />
             </View>
             <View>
-              <Text style={styles.cardTitle}>Сон · Apple Watch</Text>
-              <Text style={styles.mutedSmall}>
-                {sleep?.average_minutes != null
-                  ? `Среднее: ${formatSleepDuration(sleep.average_minutes)}`
-                  : 'Импорт из Apple Health'}
-              </Text>
+              <Text style={styles.cardTitle}>Сон</Text>
+              <Text style={styles.mutedSmall}>Apple Watch · Омск</Text>
             </View>
           </View>
           {healthConnected && (
@@ -375,53 +408,178 @@ export const WeeklyScreen: React.FC<Props> = ({
               </Text>
             </Pressable>
           </View>
-        ) : sleepLoading && !nights.length ? (
+        ) : sleepLoading && !sleep ? (
           <ActivityIndicator color={colors.sleep} style={{ marginVertical: 14 }} />
-        ) : nights.length === 0 ? (
-          <Text style={styles.mutedText}>За эту неделю пока нет записей сна.</Text>
         ) : (
-          <View style={{ gap: 10 }}>
-            {nights.map((night) => {
-              const total =
-                night.core_minutes +
-                night.deep_minutes +
-                night.rem_minutes +
-                night.asleep_minutes;
-              return (
-                <View key={night.date} style={styles.nightCard}>
-                  <View style={styles.splitRow}>
-                    <Text style={styles.nightDate}>{formatShortDateRu(night.date)}</Text>
-                    <Text style={styles.nightTotal}>
-                      {formatSleepDuration(night.sleep_minutes)}
+          <View style={{ gap: 14 }}>
+            {/* Summary Row: Average Sleep + Tracked Nights */}
+            <View style={styles.sleepSummaryRow}>
+              <View>
+                <Text style={styles.eyebrow}>СРЕДНИЙ СОН</Text>
+                <Text style={styles.sleepBigAvg}>
+                  {formatSleepDuration(sleep?.average_minutes)}
+                </Text>
+              </View>
+              <View style={{ alignItems: 'flex-end' }}>
+                <Text style={styles.sleepCountText}>
+                  {sleep?.tracked_nights ?? nights.length} / 7
+                </Text>
+                <Text style={styles.mutedSmall}>ночей с данными</Text>
+              </View>
+            </View>
+
+            {/* Interactive 7-Day Sleep Strip */}
+            <View style={styles.sleepDaysRow}>
+              {weekDaysIso.map((iso, idx) => {
+                const nightItem = nights.find((n) => n.date === iso);
+                const selected = iso === activeSleepDate;
+                const hasData = Boolean(nightItem && nightItem.sleep_minutes != null);
+                return (
+                  <Pressable
+                    key={iso}
+                    onPress={() => {
+                      Haptics.selectionAsync().catch(() => {});
+                      setSelectedSleepDate(iso);
+                    }}
+                    style={[
+                      styles.sleepDayChip,
+                      selected && styles.sleepDayChipSelected,
+                    ]}
+                  >
+                    <Text style={[styles.sleepDayWd, selected && { color: colors.sleep }]}>
+                      {DAY_KEYS[idx]}
                     </Text>
-                  </View>
-                  <Text style={styles.mutedSmall}>
-                    {formatClockOmsk(night.start)} — {formatClockOmsk(night.end)}
-                  </Text>
-                  {total > 0 && (
-                    <View style={styles.sleepBar}>
-                      {night.core_minutes > 0 && (
-                        <View style={{ flex: night.core_minutes, backgroundColor: colors.sleepCore }} />
-                      )}
-                      {night.deep_minutes > 0 && (
-                        <View style={{ flex: night.deep_minutes, backgroundColor: colors.sleepDeep }} />
-                      )}
-                      {night.rem_minutes > 0 && (
-                        <View style={{ flex: night.rem_minutes, backgroundColor: colors.sleepRem }} />
-                      )}
-                      {night.asleep_minutes > 0 && (
-                        <View style={{ flex: night.asleep_minutes, backgroundColor: colors.sleepOther }} />
-                      )}
+                    <Text style={[styles.sleepDayNum, selected && { color: colors.text }]}>
+                      {iso.slice(8)}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.sleepDayDur,
+                        hasData && { color: colors.sleep, fontWeight: '700' },
+                      ]}
+                    >
+                      {hasData ? formatCompactHours(nightItem?.sleep_minutes) : '—'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Selected Night Detailed Breakdown */}
+            {activeNight ? (
+              (() => {
+                const parts = [
+                  { name: 'Базовый', minutes: activeNight.core_minutes, color: colors.sleepCore },
+                  { name: 'Глубокий', minutes: activeNight.deep_minutes, color: colors.sleepDeep },
+                  { name: 'REM', minutes: activeNight.rem_minutes, color: colors.sleepRem },
+                  ...(activeNight.asleep_minutes > 0
+                    ? [{ name: 'Без фазы', minutes: activeNight.asleep_minutes, color: colors.sleepOther }]
+                    : []),
+                ];
+                const totalPhase = parts.reduce((sum, p) => sum + p.minutes, 0);
+                return (
+                  <View style={styles.nightCard}>
+                    <Pressable
+                      style={styles.splitRow}
+                      onPress={() => setSleepDetailsOpen((v) => !v)}
+                    >
+                      <View>
+                        <Text style={styles.eyebrow}>{formatNightWeekdayRu(activeNight.date)}</Text>
+                        <Text style={styles.nightDateLarge}>{formatLongDateRu(activeNight.date)}</Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        <Text style={styles.nightTotalLarge}>
+                          {formatSleepDuration(activeNight.sleep_minutes)}
+                        </Text>
+                        <Ionicons
+                          name={sleepDetailsOpen ? 'chevron-up' : 'chevron-down'}
+                          size={16}
+                          color={colors.textMuted}
+                        />
+                      </View>
+                    </Pressable>
+
+                    {/* Timeline Start -> End */}
+                    <View style={styles.sleepTimelineRow}>
+                      <Ionicons name="moon-outline" size={14} color={colors.sleep} />
+                      <Text style={styles.sleepClockText}>{formatClockOmsk(activeNight.start)}</Text>
+                      <View style={styles.sleepTimelineLine} />
+                      <Ionicons name="time-outline" size={14} color={colors.textMuted} />
+                      <Text style={styles.sleepClockText}>{formatClockOmsk(activeNight.end)}</Text>
                     </View>
-                  )}
-                  <View style={styles.sleepLegend}>
-                    <Text style={styles.mutedSmall}>Баз: {formatSleepDuration(night.core_minutes)}</Text>
-                    <Text style={styles.mutedSmall}>Глуб: {formatSleepDuration(night.deep_minutes)}</Text>
-                    <Text style={styles.mutedSmall}>REM: {formatSleepDuration(night.rem_minutes)}</Text>
+
+                    {/* Phase Bar */}
+                    {totalPhase > 0 && (
+                      <View style={styles.sleepBar}>
+                        {parts
+                          .filter((p) => p.minutes > 0)
+                          .map((p) => (
+                            <View key={p.name} style={{ flex: p.minutes, backgroundColor: p.color }} />
+                          ))}
+                      </View>
+                    )}
+
+                    {/* Phase Stat Tiles */}
+                    {sleepDetailsOpen && (
+                      <View style={{ gap: 10 }}>
+                        {totalPhase > 0 ? (
+                          <View style={styles.phaseGrid}>
+                            {parts.map((p) => (
+                              <View key={p.name} style={styles.phaseTile}>
+                                <View style={styles.phaseNameRow}>
+                                  <View style={[styles.phaseDot, { backgroundColor: p.color }]} />
+                                  <Text style={styles.phaseName}>{p.name}</Text>
+                                </View>
+                                <Text style={styles.phaseVal}>
+                                  {formatSleepDuration(p.minutes)}
+                                </Text>
+                                <Text style={styles.phasePct}>
+                                  {Math.round((p.minutes / totalPhase) * 100)}%
+                                </Text>
+                              </View>
+                            ))}
+                          </View>
+                        ) : (
+                          <Text style={styles.mutedSmall}>Часы не записали фазы сна.</Text>
+                        )}
+
+                        <View style={styles.splitRow}>
+                          <Text style={styles.mutedSmall}>Бодрствование</Text>
+                          <Text style={styles.awakeVal}>
+                            {formatSleepDuration(activeNight.awake_minutes)}
+                          </Text>
+                        </View>
+                      </View>
+                    )}
                   </View>
-                </View>
-              );
-            })}
+                );
+              })()
+            ) : (
+              <View style={styles.nightCard}>
+                <Text style={styles.eyebrow}>{formatNightWeekdayRu(activeSleepDate)}</Text>
+                <Text style={styles.nightDateLarge}>{formatLongDateRu(activeSleepDate)}</Text>
+                <Text style={styles.mutedText}>За эту ночь записей сна нет.</Text>
+              </View>
+            )}
+
+            {/* Refresh Sleep Button */}
+            <Pressable
+              style={[styles.sleepRefreshBtn, sleepLoading && { opacity: 0.6 }]}
+              disabled={sleepLoading}
+              onPress={() => {
+                Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                void loadSleep();
+              }}
+            >
+              {sleepLoading ? (
+                <ActivityIndicator size="small" color={colors.text} />
+              ) : (
+                <Ionicons name="refresh-outline" size={16} color={colors.text} />
+              )}
+              <Text style={styles.sleepRefreshText}>
+                {sleepLoading ? 'Обновляем сон…' : 'Обновить сон'}
+              </Text>
+            </Pressable>
           </View>
         )}
       </View>
@@ -527,24 +685,154 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 20,
   },
+  sleepSummaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'flex-end',
+  },
+  sleepBigAvg: {
+    fontSize: 26,
+    fontWeight: '800',
+    color: colors.sleep,
+    marginTop: 2,
+  },
+  sleepCountText: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  sleepDaysRow: {
+    flexDirection: 'row',
+    gap: 5,
+  },
+  sleepDayChip: {
+    flex: 1,
+    alignItems: 'center',
+    paddingVertical: 8,
+    paddingHorizontal: 2,
+    borderRadius: 12,
+    backgroundColor: colors.bg,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    gap: 2,
+  },
+  sleepDayChipSelected: {
+    backgroundColor: 'rgba(150, 119, 172, 0.16)',
+    borderColor: colors.sleep,
+  },
+  sleepDayWd: {
+    fontSize: 10,
+    color: colors.textMuted,
+    fontWeight: '600',
+  },
+  sleepDayNum: {
+    fontSize: 13,
+    color: colors.textSecondary,
+    fontWeight: '700',
+  },
+  sleepDayDur: {
+    fontSize: 10,
+    color: colors.textMuted,
+    marginTop: 2,
+  },
   nightCard: {
     backgroundColor: colors.bg,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.borderSoft,
-    padding: 12,
+    padding: 14,
+    gap: 11,
+  },
+  nightDateLarge: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: colors.text,
+    marginTop: 2,
+  },
+  nightTotalLarge: {
+    fontSize: 16,
+    fontWeight: '800',
+    color: colors.sleep,
+  },
+  sleepTimelineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     gap: 6,
   },
-  nightDate: { fontSize: 13, fontWeight: '700', color: colors.text },
-  nightTotal: { fontSize: 13, fontWeight: '700', color: colors.sleep },
+  sleepClockText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    fontWeight: '600',
+  },
+  sleepTimelineLine: {
+    flex: 1,
+    height: 1,
+    backgroundColor: colors.border,
+  },
   sleepBar: {
-    height: 8,
-    borderRadius: 5,
+    height: 10,
+    borderRadius: 6,
     overflow: 'hidden',
     flexDirection: 'row',
     backgroundColor: colors.surfaceElevated,
   },
-  sleepLegend: { flexDirection: 'row', justifyContent: 'space-between' },
+  phaseGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  phaseTile: {
+    flex: 1,
+    minWidth: '30%',
+    backgroundColor: colors.surfaceElevated,
+    borderRadius: 12,
+    padding: 10,
+    gap: 4,
+  },
+  phaseNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  phaseDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  phaseName: {
+    fontSize: 11,
+    color: colors.textSecondary,
+  },
+  phaseVal: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  phasePct: {
+    fontSize: 11,
+    color: colors.textMuted,
+  },
+  awakeVal: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textSecondary,
+  },
+  sleepRefreshBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+    borderRadius: radius.md,
+    paddingVertical: 12,
+  },
+  sleepRefreshText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.text,
+  },
   input: {
     backgroundColor: colors.bg,
     borderWidth: 1,
