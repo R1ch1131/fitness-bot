@@ -266,7 +266,18 @@ export const NotificationsScreen: React.FC<Props> = ({ onClose, onServerUrlChang
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={60}
+    >
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+        automaticallyAdjustKeyboardInsets
+      >
       <View style={styles.topBar}>
         <Pressable style={styles.backBtn} onPress={onClose}>
           <Ionicons name="arrow-back" size={18} color={colors.accent} />
@@ -516,7 +527,8 @@ export const NotificationsScreen: React.FC<Props> = ({ onClose, onServerUrlChang
           </ScrollView>
         </KeyboardAvoidingView>
       </Modal>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 };
 

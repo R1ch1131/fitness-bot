@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Image,
+  KeyboardAvoidingView,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -56,6 +58,7 @@ export const WeeklyScreen: React.FC<Props> = ({
 }) => {
   const [imageInfo, setImageInfo] = useState<{ uri: string; headers?: Record<string, string> } | null>(null);
   const [imageError, setImageError] = useState(false);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
 
   // Sleep state
   const [healthConnected, setHealthConnected] = useState(false);
@@ -143,13 +146,22 @@ export const WeeklyScreen: React.FC<Props> = ({
   const nights = [...(sleep?.nights || [])].sort((a, b) => b.date.localeCompare(a.date));
 
   return (
-    <ScrollView
+    <KeyboardAvoidingView
       style={styles.container}
-      contentContainerStyle={styles.content}
-      refreshControl={
-        <RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={colors.accent} />
-      }
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      keyboardVerticalOffset={90}
     >
+      <ScrollView
+        ref={scrollRef}
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="interactive"
+        automaticallyAdjustKeyboardInsets
+        refreshControl={
+          <RefreshControl refreshing={loading} onRefresh={onRefresh} tintColor={colors.accent} />
+        }
+      >
       <View>
         <Text style={styles.eyebrow}>БОЛЬШАЯ КАРТИНА</Text>
         <Text style={styles.title}>Неделя в движении</Text>
@@ -343,8 +355,15 @@ export const WeeklyScreen: React.FC<Props> = ({
               placeholder="Ключ импорта сна…"
               placeholderTextColor={colors.textMuted}
               secureTextEntry
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="done"
               value={tokenInput}
               onChangeText={setTokenInput}
+              onFocus={() => {
+                setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 180);
+              }}
+              onSubmitEditing={() => void handleConnectHealth()}
             />
             <Pressable
               style={[styles.primaryBtn, (!tokenInput.trim() || sleepLoading) && { opacity: 0.5 }]}
@@ -406,7 +425,8 @@ export const WeeklyScreen: React.FC<Props> = ({
           </View>
         )}
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 };
 
