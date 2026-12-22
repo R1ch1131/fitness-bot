@@ -26,11 +26,13 @@ import {
 import {
   DEFAULT_LOCAL_SCHEDULE,
   getApiBaseUrl,
+  getHealthKey,
   getLocalReminders,
   getLocalSchedule,
   saveLocalReminders,
   saveLocalSchedule,
   setApiBaseUrl,
+  setHealthKey,
 } from '../storage';
 import { colors, radius } from '../theme';
 import type {
@@ -60,6 +62,7 @@ export const NotificationsScreen: React.FC<Props> = ({ onClose, onServerUrlChang
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [serverSettings, setServerSettings] = useState<ServerNotificationSettings | null>(null);
   const [serverUrl, setServerUrl] = useState('');
+  const [apiToken, setApiToken] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -79,17 +82,19 @@ export const NotificationsScreen: React.FC<Props> = ({ onClose, onServerUrlChang
 
   useEffect(() => {
     void (async () => {
-      const [perm, localSched, localRems, url, count] = await Promise.all([
+      const [perm, localSched, localRems, url, token, count] = await Promise.all([
         getPermissionGranted(),
         getLocalSchedule(),
         getLocalReminders(),
         getApiBaseUrl(),
+        getHealthKey(),
         countScheduledLocalNotifications(),
       ]);
       setGranted(perm);
       setBuiltIn(localSched);
       setReminders(localRems);
       setServerUrl(url);
+      setApiToken(token);
       setScheduledCount(count);
 
       // Sync custom reminders & server settings from Render when online
@@ -260,9 +265,11 @@ export const NotificationsScreen: React.FC<Props> = ({ onClose, onServerUrlChang
 
   const handleSaveServerUrl = async () => {
     const saved = await setApiBaseUrl(serverUrl);
+    await setHealthKey(apiToken);
     setServerUrl(saved);
     onServerUrlChanged();
-    setStatusMsg(`Адрес сервера сохранён: ${saved}`);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    setStatusMsg(`Подключение сохранено: ${saved}`);
   };
 
   return (
@@ -425,20 +432,32 @@ export const NotificationsScreen: React.FC<Props> = ({ onClose, onServerUrlChang
         )}
       </View>
 
-      {/* Server URL settings */}
+      {/* Server URL & Access Token settings */}
       <View style={styles.card}>
         <Text style={styles.eyebrow}>ПОДКЛЮЧЕНИЕ К БЭКЕНДУ</Text>
+        <Text style={styles.mutedSmall}>Адрес сервера (Render или Hugging Face Space)</Text>
         <TextInput
           style={styles.input}
           value={serverUrl}
           onChangeText={setServerUrl}
           autoCapitalize="none"
           autoCorrect={false}
-          placeholder="https://fitness-bot-9f8m.onrender.com"
+          placeholder="https://твой-ник-fitpulse.hf.space"
           placeholderTextColor={colors.textMuted}
         />
-        <Pressable style={styles.secondaryBtn} onPress={handleSaveServerUrl}>
-          <Text style={styles.secondaryBtnText}>Сохранить адрес сервера</Text>
+        <Text style={styles.mutedSmall}>Ключ доступа (HEALTH_IMPORT_TOKEN)</Text>
+        <TextInput
+          style={styles.input}
+          value={apiToken}
+          onChangeText={setApiToken}
+          autoCapitalize="none"
+          autoCorrect={false}
+          secureTextEntry
+          placeholder="Вставь свой HEALTH_IMPORT_TOKEN…"
+          placeholderTextColor={colors.textMuted}
+        />
+        <Pressable style={styles.primaryBtn} onPress={handleSaveServerUrl}>
+          <Text style={styles.primaryBtnText}>Сохранить сервер и ключ</Text>
         </Pressable>
       </View>
 

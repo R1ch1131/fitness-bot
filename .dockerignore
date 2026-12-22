@@ -1,0 +1,13 @@
+.git
+.github
+mobile
+frontend
+integrations/yanima-extension
+integrations/keepalive-worker
+data
+__pycache__
+*.pyc
+*.pyo
+.env
+*.md
+test_*.py

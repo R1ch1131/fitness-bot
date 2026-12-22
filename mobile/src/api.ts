@@ -45,7 +45,7 @@ async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<
       }
       if (options.explicitHealthToken) {
         headers.Authorization = `Bearer ${options.explicitHealthToken}`;
-      } else if (options.includeHealthAuth) {
+      } else {
         const token = await getHealthKey();
         if (token) headers.Authorization = `Bearer ${token}`;
       }

@@ -23,7 +23,7 @@
       margin-bottom: 10px;
     }
     label { display: block; font-size: 11px; color: #a4b8aa; margin-bottom: 4px; }
-    input[type="text"], input[type="number"], select {
+    input[type="text"], input[type="password"], input[type="number"], select {
       width: 100%;
       box-sizing: border-box;
       background: #101714;
@@ -84,7 +84,9 @@
       <input id="autoSync" type="checkbox" checked />
     </div>
     <label for="serverUrl">Сервер FitPulse</label>
-    <input id="serverUrl" type="text" />
+    <input id="serverUrl" type="text" placeholder="https://твой-ник-fitpulse.hf.space" />
+    <label for="apiToken">Ключ доступа (HEALTH_IMPORT_TOKEN)</label>
+    <input id="apiToken" type="password" placeholder="Вставь свой HEALTH_IMPORT_TOKEN" />
     <button id="saveCfg" class="secondary">Сохранить настройки</button>
   </div>
 

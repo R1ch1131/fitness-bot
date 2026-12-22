@@ -4,6 +4,7 @@ const totalEl = document.getElementById('total');
 const statusEl = document.getElementById('status');
 const autoSyncEl = document.getElementById('autoSync');
 const serverUrlEl = document.getElementById('serverUrl');
+const apiTokenEl = document.getElementById('apiToken');
 
 let animeList = [];
 let detectedPageKey = '';
@@ -41,6 +42,7 @@ chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
   if (!state?.ok) return;
   autoSyncEl.checked = !!state.autoSync;
   serverUrlEl.value = state.serverUrl || 'https://fitness-bot-9f8m.onrender.com';
+  if (apiTokenEl) apiTokenEl.value = state.apiToken || '';
   if (state.lastSynced) {
     statusEl.textContent = `Последняя запись: ${state.lastSynced.title} · ${state.lastSynced.episode} сер.`;
   }
@@ -111,6 +113,7 @@ document.getElementById('syncBtn').addEventListener('click', () => {
 
 document.getElementById('saveCfg').addEventListener('click', async () => {
   const serverUrl = serverUrlEl.value.trim().replace(/\/+$/, '') || 'https://fitness-bot-9f8m.onrender.com';
-  await chrome.storage.local.set({ serverUrl, autoSync: autoSyncEl.checked });
-  statusEl.textContent = 'Настройки сохранены.';
+  const apiToken = (apiTokenEl?.value || '').trim();
+  await chrome.storage.local.set({ serverUrl, apiToken, autoSync: autoSyncEl.checked });
+  statusEl.textContent = 'Настройки и ключ сохранены.';
 });

@@ -616,7 +616,12 @@ def setup_telegram_transport() -> None:
     bot = get_bot()
     if bot is None:
         return
-    base_url = (os.getenv("TELEGRAM_WEBHOOK_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip().rstrip("/")
+    space_host = (os.getenv("SPACE_HOST") or "").strip()
+    base_url = (
+        os.getenv("TELEGRAM_WEBHOOK_URL")
+        or os.getenv("RENDER_EXTERNAL_URL")
+        or (f"https://{space_host}" if space_host else "")
+    ).strip().rstrip("/")
     if base_url:
         webhook_url = f"{base_url}/api/telegram/webhook"
         try:

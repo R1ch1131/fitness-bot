@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "FitPulse · Yanima Sync",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Сопоставляет аниме на yanima.space с твоим списком FitPulse и обновляет серии без дублей.",
   "permissions": ["storage"],
   "host_permissions": [
     "https://fitness-bot-9f8m.onrender.com/*",
+    "https://*.hf.space/*",
     "https://yanima.space/*"
   ],
   "background": {

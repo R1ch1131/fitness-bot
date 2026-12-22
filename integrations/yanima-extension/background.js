@@ -3,6 +3,7 @@ const DEFAULT_SERVER = 'https://fitness-bot-9f8m.onrender.com';
 async function getConfig() {
   const data = await chrome.storage.local.get({
     serverUrl: DEFAULT_SERVER,
+    apiToken: '',
     autoSync: true,
     syncedKeys: {},
     pageBindings: {},
@@ -12,6 +13,7 @@ async function getConfig() {
   });
   return {
     serverUrl: (data.serverUrl || DEFAULT_SERVER).replace(/\/+$/, ''),
+    apiToken: (data.apiToken || '').trim(),
     autoSync: data.autoSync !== false,
     syncedKeys: data.syncedKeys || {},
     pageBindings: data.pageBindings || {},
@@ -21,12 +23,20 @@ async function getConfig() {
   };
 }
 
+function buildHeaders(cfg, extra = {}) {
+  const headers = { Accept: 'application/json', ...extra };
+  if (cfg.apiToken) {
+    headers.Authorization = `Bearer ${cfg.apiToken}`;
+  }
+  return headers;
+}
+
 async function fetchFitPulseAnimeList() {
   const cfg = await getConfig();
   try {
     const res = await fetch(`${cfg.serverUrl}/api/media`, {
       method: 'GET',
-      headers: { Accept: 'application/json' },
+      headers: buildHeaders(cfg),
     });
     const text = await res.text();
     const json = text ? JSON.parse(text) : null;
@@ -76,7 +86,7 @@ async function resolveShikimoriAnime(shikimoriId) {
   const cfg = await getConfig();
   try {
     const res = await fetch(`${cfg.serverUrl}/api/media/shikimori/anime/${idNum}`, {
-      headers: { Accept: 'application/json' },
+      headers: buildHeaders(cfg),
     });
     if (!res.ok) return null;
     const info = await res.json();
@@ -103,7 +113,7 @@ async function fetchAnimeUpdates(force = false) {
   const cfg = await getConfig();
   try {
     const res = await fetch(`${cfg.serverUrl}/api/media/anime/updates`, {
-      headers: { Accept: 'application/json' },
+      headers: buildHeaders(cfg),
     });
     const text = await res.text();
     const json = text ? JSON.parse(text) : null;
@@ -124,7 +134,7 @@ async function sendEpisodeToFitPulse(payload) {
   const cfg = await getConfig();
   const res = await fetch(`${cfg.serverUrl}/api/media/anime/episode`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(cfg, { 'Content-Type': 'application/json' }),
     body: JSON.stringify({
       item_id: payload.itemId || null,
       shikimori_id: payload.shikimoriId ? Number(payload.shikimoriId) : null,

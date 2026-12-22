@@ -1,4 +1,5 @@
 import os
+import hmac
 import json
 import time
 import threading
@@ -9,7 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 
 from coach import AIHevyCoach
@@ -47,6 +48,63 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _get_api_lock_tokens() -> List[str]:
+    """Tokens that unlock the private FitPulse API when configured on the server."""
+    tokens: List[str] = []
+    for env_name in ("API_ACCESS_TOKEN", "HEALTH_IMPORT_TOKEN"):
+        val = (os.getenv(env_name) or "").strip()
+        if len(val) >= 16 and val not in tokens:
+            tokens.append(val)
+    return tokens
+
+
+_PUBLIC_PATHS = {
+    "/",
+    "/health",
+    "/api/health",
+    "/api/telegram/webhook",
+    "/api/scheduler/tick",
+}
+
+_LOCKED_LANDING_HTML = """<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FitPulse · Private API</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#101714;color:#e6eee8;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif}
+.card{background:#19221f;border:1px solid #33473b;border-radius:20px;padding:28px 32px;max-width:360px;text-align:center}
+h1{margin:0 0 8px;font-size:20px;color:#79c5a6}p{margin:0;font-size:13px;color:#a4b8aa;line-height:1.5}</style></head>
+<body><div class="card"><h1>⚡ FitPulse</h1><p>Личный сервер закрыт ключом доступа.<br>Все личные данные защищены.</p></div></body></html>"""
+
+
+@app.middleware("http")
+async def enforce_private_api_lock(request: Request, call_next):
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    tokens = _get_api_lock_tokens()
+    if not tokens:
+        return await call_next(request)
+
+    path = request.url.path
+    # Keep root `/` returning a static locked placeholder (HTTP 200 for Hugging Face Spaces healthcheck, zero data).
+    if path == "/":
+        return HTMLResponse(_LOCKED_LANDING_HTML, status_code=200)
+
+    if path in _PUBLIC_PATHS:
+        return await call_next(request)
+
+    auth_header = (request.headers.get("authorization") or "").strip()
+    if auth_header.lower().startswith("bearer "):
+        provided = auth_header[7:].strip()
+        if any(hmac.compare_digest(provided, expected) for expected in tokens):
+            return await call_next(request)
+
+    return JSONResponse(
+        status_code=401,
+        content={"detail": "Доступ закрыт. Введи ключ доступа (HEALTH_IMPORT_TOKEN) в настройках приложения."},
+    )
 
 TZ_GMT6 = timezone(timedelta(hours=6))
 
@@ -1134,3 +1192,7 @@ def service_worker():
 
 if frontend_dist.exists():
     app.mount("/", StaticFiles(directory=str(frontend_dist), html=True), name="frontend")
+else:
+    @app.get("/", include_in_schema=False)
+    def root_status():
+        return HTMLResponse(_LOCKED_LANDING_HTML, status_code=200)

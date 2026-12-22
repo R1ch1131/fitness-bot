@@ -1,3 +1,13 @@
+---
+title: FitPulse
+emoji: ⚡
+colorFrom: green
+colorTo: gray
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # Hevy AI Coach & Analytics 🏋️‍♂️
 
 Установка веб-приложения на iPhone и push-уведомления: [инструкция Web Push](WEB_PUSH.md).
