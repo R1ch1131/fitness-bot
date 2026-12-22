@@ -154,6 +154,9 @@ export const MediaScreen: React.FC = () => {
   const [syncingSteam, setSyncingSteam] = useState(false);
   const [syncingShikimori, setSyncingShikimori] = useState(false);
   const [incrementingId, setIncrementingId] = useState<string | null>(null);
+  const [ratingTarget, setRatingTarget] = useState<MediaItem | null>(null);
+  const [quickRatingInput, setQuickRatingInput] = useState('');
+  const [savingQuickRating, setSavingQuickRating] = useState(false);
   const [error, setError] = useState('');
 
   const [modalOpen, setModalOpen] = useState(false);
@@ -192,17 +195,23 @@ export const MediaScreen: React.FC = () => {
 
   const visible = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const statusPriority: Record<MediaStatus, number> = {
-      active: 0,
-      finished: 1,
-      planned: 2,
+    // Priority:
+    // 0 = just finished & waiting for your rating (e.g. 12/12 without score -> stays right at the top!)
+    // 1 = currently watching/playing ('active')
+    // 2 = finished with rating (your ranked Top list)
+    // 3 = planned
+    const getPriority = (it: MediaItem) => {
+      if (it.status === 'finished' && it.rating == null) return 0;
+      if (it.status === 'active') return 1;
+      if (it.status === 'finished') return 2;
+      return 3;
     };
     return items
       .filter((it) => it.kind === kind)
       .filter((it) => statusFilter === 'all' || it.status === statusFilter)
       .filter((it) => !q || it.title.toLowerCase().includes(q))
       .sort((a, b) => {
-        const stDiff = statusPriority[a.status] - statusPriority[b.status];
+        const stDiff = getPriority(a) - getPriority(b);
         if (stDiff !== 0) return stDiff;
         const ratingDiff = (b.rating ?? -1) - (a.rating ?? -1);
         if (ratingDiff !== 0) return ratingDiff;
@@ -292,12 +301,57 @@ export const MediaScreen: React.FC = () => {
       if (Array.isArray(res.items)) {
         setItems(res.items);
         await writeJson('media', res.items);
+        const updatedItem = res.items.find((it) => it.id === item.id);
+        if (updatedItem && updatedItem.status === 'finished' && updatedItem.rating == null) {
+          // Just finished 12/12! Offer a 1-tap rating prompt right away.
+          setRatingTarget(updatedItem);
+          setQuickRatingInput('');
+        }
       }
     } catch (e: any) {
       Alert.alert('Ошибка', e?.message || 'Не удалось обновить серию.');
       void load();
     } finally {
       setIncrementingId(null);
+    }
+  };
+
+  const handleSaveQuickRating = async (scoreOverride?: number) => {
+    if (!ratingTarget || savingQuickRating) return;
+    const score =
+      scoreOverride != null
+        ? scoreOverride
+        : parseFloat(quickRatingInput.trim().replace(',', '.'));
+    if (!Number.isFinite(score) || score < 0 || score > 10) {
+      Alert.alert('Проверь оценку', 'Введи число от 0 до 10 (например, 8.5).');
+      return;
+    }
+    setSavingQuickRating(true);
+    try {
+      const draft: MediaDraft = {
+        title: ratingTarget.title,
+        kind: ratingTarget.kind,
+        status: ratingTarget.status,
+        progress: ratingTarget.progress,
+        total: ratingTarget.total,
+        rating: Math.round(score * 10) / 10,
+        notes: ratingTarget.notes || '',
+        cover_image: ratingTarget.cover_image ?? null,
+        catalog: ratingTarget.catalog ?? null,
+        manual_playtime_minutes: ratingTarget.manual_playtime_minutes ?? null,
+      };
+      const res = await api.updateMedia(ratingTarget.id, draft);
+      if (Array.isArray(res.items)) {
+        setItems(res.items);
+        await writeJson('media', res.items);
+      }
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      setRatingTarget(null);
+      setQuickRatingInput('');
+    } catch (e: any) {
+      Alert.alert('Ошибка сохранения', e?.message || 'Не удалось сохранить оценку.');
+    } finally {
+      setSavingQuickRating(false);
     }
   };
 
@@ -553,8 +607,8 @@ export const MediaScreen: React.FC = () => {
                       </View>
                     )}
 
-                    {/* Prominent inline rating strip for easy scanning */}
-                    {item.rating != null && (
+                    {/* Prominent inline rating strip OR "Rate this anime" prompt when finished without rating */}
+                    {item.rating != null ? (
                       <View style={styles.inlineScorePill}>
                         <Ionicons name="star" size={13} color={colors.gold} />
                         <Text style={styles.inlineScoreText}>
@@ -562,7 +616,27 @@ export const MediaScreen: React.FC = () => {
                           <Text style={styles.inlineScoreMax}> / 10</Text>
                         </Text>
                       </View>
-                    )}
+                    ) : item.status === 'finished' ? (
+                      <Pressable
+                        style={styles.ratePromptBtn}
+                        onPress={() => {
+                          Haptics.selectionAsync().catch(() => {});
+                          setRatingTarget(item);
+                          setQuickRatingInput('');
+                        }}
+                      >
+                        <Ionicons name="star-outline" size={14} color={colors.accentInk} />
+                        <Text style={styles.ratePromptText}>
+                          {item.kind === 'anime'
+                            ? 'Оцените аниме'
+                            : item.kind === 'movie'
+                            ? 'Оцените фильм'
+                            : item.kind === 'series'
+                            ? 'Оцените сериал'
+                            : 'Оцените игру'}
+                        </Text>
+                      </Pressable>
+                    ) : null}
 
                     {/* Steam Achievements Bar */}
                     {ach && ach.total > 0 && (
@@ -647,6 +721,68 @@ export const MediaScreen: React.FC = () => {
         <Ionicons name="add" size={20} color={colors.accentInk} />
         <Text style={styles.fabText}>Добавить</Text>
       </Pressable>
+
+      {/* Quick Rating Modal (shown right after finishing 12/12 or tapping "Оцените аниме") */}
+      <Modal
+        visible={!!ratingTarget}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRatingTarget(null)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalBackdrop}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        >
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Оцените просмотр</Text>
+              <Pressable onPress={() => setRatingTarget(null)}>
+                <Ionicons name="close" size={22} color={colors.textSecondary} />
+              </Pressable>
+            </View>
+            <Text style={styles.rateTargetTitle} numberOfLines={2}>
+              {ratingTarget?.title}
+            </Text>
+            <View style={styles.quickScoresGrid}>
+              {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
+                <Pressable
+                  key={num}
+                  disabled={savingQuickRating}
+                  style={[styles.quickScoreChip, num >= 9 && styles.quickScoreChipHigh]}
+                  onPress={() => void handleSaveQuickRating(num)}
+                >
+                  <Text style={[styles.quickScoreText, num >= 9 && { color: colors.gold }]}>
+                    {num}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <TextInput
+                style={[styles.input, { flex: 1 }]}
+                keyboardType="decimal-pad"
+                placeholder="Или дробная: 8.5"
+                placeholderTextColor={colors.textMuted}
+                value={quickRatingInput}
+                onChangeText={setQuickRatingInput}
+              />
+              <Pressable
+                style={[
+                  styles.primaryBtn,
+                  { paddingHorizontal: 18 },
+                  (!quickRatingInput.trim() || savingQuickRating) && { opacity: 0.5 },
+                ]}
+                disabled={!quickRatingInput.trim() || savingQuickRating}
+                onPress={() => void handleSaveQuickRating()}
+              >
+                <Text style={styles.primaryBtnText}>
+                  {savingQuickRating ? '…' : 'ОК'}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
 
       {/* Add/Edit Media Modal */}
       <Modal
@@ -1023,6 +1159,50 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
     color: colors.textSecondary,
+  },
+  ratePromptBtn: {
+    alignSelf: 'flex-start',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: colors.gold,
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    marginTop: 4,
+  },
+  ratePromptText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.accentInk,
+  },
+  rateTargetTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.accent,
+  },
+  quickScoresGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  quickScoreChip: {
+    width: '18%',
+    paddingVertical: 11,
+    borderRadius: 12,
+    backgroundColor: colors.surfaceElevated,
+    borderWidth: 1,
+    borderColor: colors.border,
+    alignItems: 'center',
+  },
+  quickScoreChipHigh: {
+    backgroundColor: colors.goldBg,
+    borderColor: colors.goldBorder,
+  },
+  quickScoreText: {
+    fontSize: 15,
+    fontWeight: '800',
+    color: colors.text,
   },
   achRow: {
     flexDirection: 'row',

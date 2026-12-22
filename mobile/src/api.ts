@@ -29,59 +29,79 @@ interface RequestOptions {
 async function apiFetch<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const baseUrl = await getApiBaseUrl();
   const url = `${baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000);
+  const method = options.method ?? 'GET';
+  const maxAttempts = method === 'GET' ? 2 : 1;
 
-  try {
-    const headers: Record<string, string> = {
-      Accept: 'application/json',
-    };
-    if (options.body !== undefined) {
-      headers['Content-Type'] = 'application/json';
-    }
-    if (options.explicitHealthToken) {
-      headers.Authorization = `Bearer ${options.explicitHealthToken}`;
-    } else if (options.includeHealthAuth) {
-      const token = await getHealthKey();
-      if (token) headers.Authorization = `Bearer ${token}`;
-    }
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), options.timeoutMs ?? 25_000);
 
-    const res = await fetch(url, {
-      method: options.method ?? 'GET',
-      headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: controller.signal,
-    });
-
-    const contentType = res.headers.get('content-type') || '';
-    const text = await res.text();
-
-    if (contentType.includes('text/html') || text.trimStart().startsWith('<!')) {
-      throw new Error('Сервер Render ещё просыпается. Повтори через пару секунд.');
-    }
-
-    let json: any = null;
     try {
-      json = text ? JSON.parse(text) : null;
-    } catch {
-      if (!res.ok) throw new Error(`Ошибка сервера (${res.status})`);
-      throw new Error('Некорректный ответ сервера.');
-    }
+      const headers: Record<string, string> = {
+        Accept: 'application/json',
+      };
+      if (options.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+      if (options.explicitHealthToken) {
+        headers.Authorization = `Bearer ${options.explicitHealthToken}`;
+      } else if (options.includeHealthAuth) {
+        const token = await getHealthKey();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      }
 
-    if (!res.ok) {
-      const detail = json?.detail || json?.error || `Ошибка сервера (${res.status})`;
-      throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
-    }
+      const res = await fetch(url, {
+        method,
+        headers,
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: controller.signal,
+      });
 
-    return json as T;
-  } catch (err: any) {
-    if (err?.name === 'AbortError') {
-      throw new Error('Сервер не ответил вовремя. Проверь сеть или Render.');
+      const contentType = res.headers.get('content-type') || '';
+      const text = await res.text();
+
+      const isHtmlWake = contentType.includes('text/html') || text.trimStart().startsWith('<!');
+      if ((res.status === 429 || res.status === 502 || res.status === 503 || isHtmlWake) && attempt + 1 < maxAttempts) {
+        clearTimeout(timeout);
+        await new Promise((r) => setTimeout(r, 2500));
+        continue;
+      }
+
+      if (isHtmlWake) {
+        throw new Error('Сервер Render ещё просыпается. Повтори через пару секунд.');
+      }
+
+      let json: any = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {
+        if (!res.ok) throw new Error(`Ошибка сервера (${res.status})`);
+        throw new Error('Некорректный ответ сервера.');
+      }
+
+      if (!res.ok) {
+        if (res.status === 429) {
+          throw new Error('Слишком много запросов (429). Подожди пару секунд и обнови.');
+        }
+        const detail = json?.detail || json?.error || `Ошибка сервера (${res.status})`;
+        throw new Error(typeof detail === 'string' ? detail : JSON.stringify(detail));
+      }
+
+      return json as T;
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw new Error('Сервер не ответил вовремя. Проверь сеть или Render.');
+      }
+      if (attempt + 1 < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 1500));
+        continue;
+      }
+      throw err instanceof Error ? err : new Error('Ошибка сети');
+    } finally {
+      clearTimeout(timeout);
     }
-    throw err instanceof Error ? err : new Error('Ошибка сети');
-  } finally {
-    clearTimeout(timeout);
   }
+  throw new Error('Не удалось связаться с сервером.');
 }
 
 export const api = {

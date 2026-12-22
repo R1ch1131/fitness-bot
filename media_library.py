@@ -182,6 +182,28 @@ class MediaLibrary:
                 item['catalog'] = old.get('catalog')
             if value.kind != 'game':
                 item = {key: val for key, val in item.items() if not key.startswith('steam_')}
+            # When advancing anime episodes, check if Shikimori updated the total episode count (e.g. ongoing anime).
+            if old and value.kind == 'anime' and int(value.progress or 0) > int(old.get('progress') or 0):
+                shiki_id = item.get('shikimori_id')
+                if not shiki_id and isinstance(item.get('catalog'), dict) and item['catalog'].get('source') == 'Shikimori':
+                    try:
+                        shiki_id = int(item['catalog'].get('external_id'))
+                    except (TypeError, ValueError):
+                        shiki_id = None
+                if shiki_id:
+                    try:
+                        from shikimori_client import get_anime_by_id
+                        old_total = int(item.get('total') or 0)
+                        near_end = old_total > 0 and int(item.get('progress') or 0) >= old_total
+                        meta = get_anime_by_id(int(shiki_id), force_refresh=near_end)
+                        if meta:
+                            fresh_total = max(int(meta.get('total') or 0), int(meta.get('episodes_aired') or 0))
+                            if fresh_total > old_total:
+                                item['total'] = fresh_total
+                                if int(item.get('progress') or 0) < fresh_total:
+                                    item['status'] = 'active'
+                    except Exception:
+                        pass
             items = [item if entry['id'] == item_id else entry for entry in items] if old else [*items, item]
             self._save(items)
             return {'items': items}
@@ -462,15 +484,35 @@ class MediaLibrary:
                 return {'status': 'ok', 'action': 'added', 'item': new_item}
 
             old_progress = int(existing.get('progress') or 0)
-            merged_total = existing.get('total') or resolved_total
+            old_total = int(existing.get('total') or 0)
+            # Refresh Shikimori total if user reached or passed the previously saved total (e.g. new episodes aired).
+            shiki_id_for_refresh = payload.shikimori_id or existing.get('shikimori_id')
+            if shiki_id_for_refresh and (old_total == 0 or payload.episode >= old_total):
+                try:
+                    from shikimori_client import get_anime_by_id
+                    fresh_meta = get_anime_by_id(int(shiki_id_for_refresh), force_refresh=True)
+                    if fresh_meta:
+                        shiki_meta = fresh_meta
+                except Exception:
+                    pass
+
+            fresh_meta_total = max(
+                int((shiki_meta or {}).get('total') or 0),
+                int((shiki_meta or {}).get('episodes_aired') or 0),
+                int(payload.total or 0),
+            )
+            merged_total = max(old_total, fresh_meta_total) or None
             next_progress = payload.episode if payload.force else max(old_progress, payload.episode)
             if merged_total and next_progress > merged_total:
-                next_progress = merged_total
+                merged_total = next_progress
 
+            is_still_ongoing = (shiki_meta or {}).get('shiki_status') == 'ongoing'
             next_status = existing.get('status', 'active')
-            if merged_total and next_progress >= merged_total:
+            if merged_total and next_progress >= merged_total and not is_still_ongoing:
                 next_status = 'finished'
-            elif next_status == 'planned' or (payload.force and next_status == 'finished' and (not merged_total or next_progress < merged_total)):
+            elif next_status == 'planned' or (merged_total and next_progress < merged_total):
+                next_status = 'active'
+            elif payload.force and next_status == 'finished' and (not merged_total or next_progress < merged_total):
                 next_status = 'active'
 
             changed = (

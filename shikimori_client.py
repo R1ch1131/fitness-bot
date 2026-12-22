@@ -16,6 +16,8 @@ USER_AGENT = "FitPulse/1.0 (https://github.com/R1ch1131/fitness-bot)"
 
 _anime_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
 _anime_cache_lock = Lock()
+_shiki_req_lock = Lock()
+_shiki_last_req = 0.0
 
 STATUS_MAP = {
     "watching": "active",
@@ -31,17 +33,32 @@ def get_configured_username(override: str = "") -> str:
 
 
 def _shiki_get(path: str) -> Any:
+    global _shiki_last_req
     url = f"{SHIKIMORI_BASE}{path}"
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.load(resp)
-    except urllib.error.HTTPError as err:
-        if err.code == 404:
-            raise HTTPException(404, "Пользователь Shikimori не найден или список скрыт.") from None
-        raise HTTPException(502, f"Shikimori вернул ошибку ({err.code}). Попробуй позже.") from None
-    except Exception:
-        raise HTTPException(502, "Не удалось связаться с Shikimori. Попробуй позже.") from None
+    for attempt in range(2):
+        with _shiki_req_lock:
+            wait = 0.35 - (time.monotonic() - _shiki_last_req)
+            if wait > 0:
+                time.sleep(wait)
+            _shiki_last_req = time.monotonic()
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as err:
+            if err.code == 429 and attempt == 0:
+                retry_after = err.headers.get("Retry-After") if err.headers else None
+                delay = float(retry_after) if retry_after and retry_after.replace(".", "", 1).isdigit() else 1.5
+                time.sleep(min(4.0, max(0.8, delay)))
+                continue
+            if err.code == 404:
+                raise HTTPException(404, "Пользователь Shikimori не найден или список скрыт.") from None
+            raise HTTPException(502, f"Shikimori вернул ошибку ({err.code}). Попробуй позже.") from None
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.8)
+                continue
+            raise HTTPException(502, "Не удалось связаться с Shikimori. Попробуй позже.") from None
 
 
 def _full_image_url(anime: Dict[str, Any]) -> str | None:
@@ -56,17 +73,18 @@ def _full_image_url(anime: Dict[str, Any]) -> str | None:
     return f"{SHIKIMORI_BASE}{raw}"
 
 
-def get_anime_by_id(anime_id: int) -> Optional[Dict[str, Any]]:
+def get_anime_by_id(anime_id: int, force_refresh: bool = False) -> Optional[Dict[str, Any]]:
     """Fetches and caches (1h for ongoing, 24h for released) official Shikimori anime metadata by numeric ID."""
     if not isinstance(anime_id, int) or anime_id <= 0:
         return None
     now = time.monotonic()
-    with _anime_cache_lock:
-        cached = _anime_cache.get(anime_id)
-        if cached:
-            ttl = 3600 if cached[1].get("shiki_status") == "ongoing" else 24 * 3600
-            if now - cached[0] < ttl:
-                return dict(cached[1])
+    if not force_refresh:
+        with _anime_cache_lock:
+            cached = _anime_cache.get(anime_id)
+            if cached:
+                ttl = 3600 if cached[1].get("shiki_status") == "ongoing" else 24 * 3600
+                if now - cached[0] < ttl:
+                    return dict(cached[1])
 
     raw = _shiki_get(f"/api/animes/{anime_id}")
     if not isinstance(raw, dict) or not raw.get("id"):
