@@ -658,6 +658,65 @@ def edit_habit(habit_id: str, req: EditHabitRequest):
     except Exception as e:
         raise HTTPException(status_code=400, detail=str(e))
 
+class YazioCustomProductInput(BaseModel):
+    name: str
+    kcal_per_100g: float
+    protein_per_100g: float
+    fat_per_100g: float
+    carbs_per_100g: float
+    base_unit: str = "g"
+    producer: Optional[str] = "Домашнее"
+    portion_g: Optional[float] = None
+    fiber_per_100g: Optional[float] = None
+    sugar_per_100g: Optional[float] = None
+    add_to_favorites: bool = True
+
+
+@app.get("/api/yazio/products")
+def list_yazio_custom_products():
+    if not coach.yazio.is_configured():
+        raise HTTPException(status_code=503, detail="YAZIO не подключён на сервере.")
+    try:
+        return {"product_ids": coach.yazio.list_custom_products()}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.post("/api/yazio/products")
+def create_yazio_custom_product(req: YazioCustomProductInput):
+    if not coach.yazio.is_configured():
+        raise HTTPException(status_code=503, detail="YAZIO не подключён на сервере.")
+    try:
+        return coach.yazio.create_custom_product(
+            name=req.name,
+            kcal_per_100g=req.kcal_per_100g,
+            protein_per_100g=req.protein_per_100g,
+            fat_per_100g=req.fat_per_100g,
+            carbs_per_100g=req.carbs_per_100g,
+            base_unit=req.base_unit,
+            producer=req.producer,
+            portion_g=req.portion_g,
+            fiber_per_100g=req.fiber_per_100g,
+            sugar_per_100g=req.sugar_per_100g,
+            add_to_favorites=req.add_to_favorites,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
+@app.delete("/api/yazio/products/{product_id}")
+def delete_yazio_custom_product(product_id: str):
+    if not coach.yazio.is_configured():
+        raise HTTPException(status_code=503, detail="YAZIO не подключён на сервере.")
+    try:
+        coach.yazio.delete_custom_product(product_id)
+        return {"deleted": True, "product_id": product_id}
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+
 @app.post("/api/chat")
 def chat_with_coach(req: ChatRequest, request: Request):
     """Processes messages to AI coach with full real-time athlete context and habits."""

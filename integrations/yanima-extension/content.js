@@ -2,12 +2,14 @@
   // Never run inside embedded iframes (e.g. player iframe)
   if (window.top !== window.self) return;
 
-  const AUTO_SYNC_DELAY_MS = 12 * 60_000; // 12 min watching current episode -> fallback auto-save for last episode of session
+  const AUTO_SYNC_DELAY_MS = 8 * 60_000; // 8 min watching current episode -> fallback auto-save for last episode of session
+  const MIN_WATCH_BEFORE_LEAVE_MS = 5 * 60_000; // Leaving player back to home after >=5 min also counts last episode watched
   const MIN_WATCH_BEFORE_SWITCH_MS = 15_000; // Must stay >=15s on episode N before switching to N+1 counts N as watched
   const IGNORED_TITLES = new Set(['yanima', 'yanima player', 'player', 'плеер', 'главная', 'каталог', 'расписание']);
 
   let animeList = [];
   let pageBindings = {};
+  let startedEpisodes = {};
   let currentDetected = null;
   let resolvedShikiInfo = null;
   let selectedItemId = ''; // '' = unmatched (or new anime via verified Shikimori ID)
@@ -18,6 +20,7 @@
   let toastTimer = null;
   let dismissedNewKeys = new Set();
   let homeStripEl = null;
+  let lastHomeStripSig = '';
   let animeUpdates = [];
   let isSyncing = false;
   let statusText = '';
@@ -207,11 +210,8 @@
   function getActiveEpisode() {
     if (manualEpisode != null) return manualEpisode;
     const matched = getSelectedAnime();
-    if (currentDetected?.episode != null) {
-      // Sanity check: if matched anime has a known total and detected episode exceeds it, fall back to next episode
-      if (matched?.total && currentDetected.episode > matched.total) {
-        return Math.min(matched.total, (matched.progress || 0) + 1);
-      }
+    if (currentDetected?.episode != null && currentDetected.episode >= 1 && currentDetected.episode <= 2000) {
+      // Always trust explicit episode from Yanima URL/player even if cached matched.total is stale on ongoings
       return currentDetected.episode;
     }
     if (matched) {
@@ -219,6 +219,46 @@
       return matched.total ? Math.min(matched.total, next) : next;
     }
     return 1;
+  }
+
+  function recordStartedEpisode(shikimoriId, title, episode) {
+    const ep = Number(episode);
+    if (!Number.isFinite(ep) || ep < 1 || ep > 2000) return;
+
+    let changed = false;
+    const shikiNum = Number(shikimoriId);
+    if (Number.isFinite(shikiNum) && shikiNum > 0) {
+      const k = `shiki:${shikiNum}`;
+      if (ep > Number(startedEpisodes[k] || 0)) {
+        startedEpisodes[k] = ep;
+        changed = true;
+      }
+    }
+    const tNorm = norm(title);
+    if (tNorm.length >= 2) {
+      const k = `title:${tNorm}`;
+      if (ep > Number(startedEpisodes[k] || 0)) {
+        startedEpisodes[k] = ep;
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      lastHomeStripSig = '';
+      chrome.runtime.sendMessage(
+        {
+          type: 'FITPULSE_MARK_STARTED',
+          shikimoriId: Number.isFinite(shikiNum) && shikiNum > 0 ? shikiNum : null,
+          title: title || '',
+          episode: ep,
+        },
+        (res) => {
+          if (!chrome.runtime.lastError && res?.ok && res.startedEpisodes) {
+            startedEpisodes = res.startedEpisodes;
+          }
+        }
+      );
+    }
   }
 
   function ensurePill() {
@@ -280,6 +320,13 @@
         showTransientStatus(res?.error || '⚠ Ошибка связи с FitPulse', 4500);
       } else {
         if (Array.isArray(res.animeList)) animeList = res.animeList;
+        if (res.startedEpisodes && typeof res.startedEpisodes === 'object') {
+          startedEpisodes = res.startedEpisodes;
+        }
+        if (Array.isArray(res.updates)) {
+          animeUpdates = res.updates;
+          lastHomeStripSig = '';
+        }
         if (res.item?.id && (!currentDetected || !selectedItemId || payload.shikimoriId === currentDetected.shikimoriId)) {
           selectedItemId = res.item.id;
         }
@@ -294,6 +341,8 @@
         chrome.runtime.sendMessage({ type: 'FITPULSE_GET_UPDATES', force: true }, (uRes) => {
           if (!chrome.runtime.lastError && uRes?.ok && Array.isArray(uRes.updates)) {
             animeUpdates = uRes.updates;
+            lastHomeStripSig = '';
+            renderHomeContinueStrip();
           }
         });
       }
@@ -469,10 +518,46 @@
     el.append(badge, addBtn, closeBtn);
   }
 
+  function maybeAutoCompleteLeavingSession(prevSession) {
+    if (!prevSession || prevSession.episode == null) return;
+    const watchedMs = Date.now() - prevSession.startedAt;
+    if (watchedMs < MIN_WATCH_BEFORE_LEAVE_MS) return;
+
+    const matched =
+      (prevSession.itemId && animeList.find((a) => a.id === prevSession.itemId)) || null;
+    if (!matched && !prevSession.shikimoriId) return;
+    if (matched && matched.progress >= prevSession.episode) return;
+
+    const finishedEp = prevSession.episode;
+    const key = `${(matched?.id || `shiki-${prevSession.shikimoriId}`).toString().toLowerCase()}::${finishedEp}`;
+
+    chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
+      if (chrome.runtime.lastError || !state?.ok || !state.autoSync) return;
+      if (state.syncedKeys && state.syncedKeys[key]) return;
+
+      syncPayload(
+        {
+          itemId: matched?.id || null,
+          shikimoriId: prevSession.shikimoriId || null,
+          title: matched?.title || prevSession.title || '',
+          episode: finishedEp,
+          total: matched?.total || prevSession.total || null,
+          coverImage: prevSession.coverImage || null,
+          createIfMissing: !matched && Boolean(prevSession.shikimoriId),
+          force: false,
+          forceNew: false,
+        },
+        true,
+        finishedEp
+      );
+    });
+  }
+
   function removeHomeStrip() {
     const existing = document.getElementById('fitpulse-continue-strip');
     if (existing) existing.remove();
     homeStripEl = null;
+    lastHomeStripSig = '';
   }
 
   function findContinueWatchingAnchor() {
@@ -488,16 +573,112 @@
     return null;
   }
 
+  function readYanimaContinueWatchingMap(anchor) {
+    const byShiki = new Map();
+    const byTitle = new Map();
+    if (!anchor) return { byShiki, byTitle };
+
+    const record = (shikiId, rawTitle, ep) => {
+      if (!Number.isFinite(ep) || ep < 1 || ep > 2000) return;
+      if (Number.isFinite(shikiId) && shikiId > 0) {
+        byShiki.set(shikiId, Math.max(byShiki.get(shikiId) || 0, ep));
+      }
+      if (rawTitle) {
+        const isEllipsis = /(?:\.\.\.|…)\s*$/.test(rawTitle);
+        const cleaned = norm(rawTitle.replace(/(?:\.\.\.|…)+\s*$/, ''));
+        if (cleaned.length >= 2) {
+          const prev = byTitle.get(cleaned);
+          byTitle.set(cleaned, {
+            ep: Math.max(prev?.ep || 0, ep),
+            prefixOnly: Boolean(isEllipsis && prev?.prefixOnly !== false),
+          });
+        }
+      }
+    };
+
+    const scanRoot = (root) => {
+      if (!root || root.id === 'fitpulse-continue-strip') return;
+
+      // 1. Inspect links and interactive cards inside Yanima's own "Продолжить просмотр" row
+      const candidates = root.querySelectorAll('a[href*="/play/"], a[href*="/anime/"], [role="button"], article, li');
+      const seenNodes = new Set();
+      for (const node of candidates) {
+        if (seenNodes.has(node) || node.closest?.('#fitpulse-continue-strip')) continue;
+        seenNodes.add(node);
+        const text = (node.innerText || node.textContent || '').trim();
+        const href = node.getAttribute?.('href') || '';
+        const shikiMatch = href.match(/\/(?:play|anime|watch)\/(\d{1,7})\b/i);
+        const shikiId = shikiMatch ? parseInt(shikiMatch[1], 10) : null;
+
+        let ep = null;
+        const hrefEp = href.match(/[?&](?:episode|ep)=(\d{1,4})\b/i);
+        if (hrefEp) ep = parseInt(hrefEp[1], 10);
+        if (!ep) ep = parseEpisodeNumber(text);
+        if (!ep) continue;
+
+        const lines = text
+          .split(/\n+/)
+          .map((s) => s.trim())
+          .filter((s) => s && !/^\d{1,2}:\d{2}(?::\d{2})?$/.test(s) && !/^[^\d\n]{0,4}\d{1,4}\s*(?:эпизод|сери|эп\.?)/i.test(s));
+        const cardTitle = lines[0] || '';
+        record(shikiId, cardTitle, ep);
+      }
+
+      // 2. Fallback: plain <div> cards without <a>/role="button"
+      if (byShiki.size === 0 && byTitle.size === 0) {
+        const spans = root.querySelectorAll('div, span, p');
+        for (const el of spans) {
+          if (el.children.length > 1 || el.closest?.('#fitpulse-continue-strip')) continue;
+          const txt = (el.textContent || '').trim();
+          if (!/^[^\d\n]{0,4}\d{1,4}\s*(?:эпизод|сери[яию]|эп\.?)$/i.test(txt)) continue;
+          const ep = parseEpisodeNumber(txt);
+          if (!ep) continue;
+          let card = el.parentElement;
+          for (let depth = 0; depth < 5 && card && card !== root; depth++) {
+            const cardText = (card.innerText || '').trim();
+            const lines = cardText
+              .split(/\n+/)
+              .map((s) => s.trim())
+              .filter((s) => s && !/^\d{1,2}:\d{2}(?::\d{2})?$/.test(s) && !/^[^\d\n]{0,4}\d{1,4}\s*(?:эпизод|сери|эп\.?)/i.test(s));
+            if (lines.length >= 1 && lines.length <= 3 && !/^продолжить просмотр$/i.test(lines[0])) {
+              record(null, lines[0], ep);
+              break;
+            }
+            card = card.parentElement;
+          }
+        }
+      }
+    };
+
+    scanRoot(anchor);
+    if (byShiki.size === 0 && byTitle.size === 0 && anchor.nextElementSibling) {
+      scanRoot(anchor.nextElementSibling);
+    }
+
+    return { byShiki, byTitle };
+  }
+
+  function lookupYanimaContinueEpisode(domMap, shikimoriId, titleNorm) {
+    if (!domMap) return 0;
+    let best = 0;
+    if (shikimoriId && domMap.byShiki.has(Number(shikimoriId))) {
+      best = Math.max(best, domMap.byShiki.get(Number(shikimoriId)) || 0);
+    }
+    if (titleNorm) {
+      const exact = domMap.byTitle.get(titleNorm);
+      if (exact) best = Math.max(best, exact.ep);
+      for (const [k, info] of domMap.byTitle.entries()) {
+        if (info.prefixOnly && k.length >= 8 && titleNorm.startsWith(k)) {
+          best = Math.max(best, info.ep);
+        }
+      }
+    }
+    return best;
+  }
+
   function renderHomeContinueStrip() {
     const path = window.location.pathname || '/';
     if (path !== '/' && !/^\/home\/?$/i.test(path)) {
-      removeHomeStrip();
-      return;
-    }
-
-    const ongoingOrMissing = animeUpdates.filter((u) => Boolean(u.is_ongoing));
-
-    if (!ongoingOrMissing.length) {
       removeHomeStrip();
       return;
     }
@@ -506,10 +687,64 @@
     if (!found || !found.container.parentElement) return;
     const { container: anchor, headingEl } = found;
 
+    // Combine FitPulse watched progress + locally started episodes + Yanima's own "Продолжить просмотр" cards
+    const yanimaDomMap = readYanimaContinueWatchingMap(anchor);
+    const unstartedItems = [];
+
+    for (const u of animeUpdates) {
+      if (!u || !u.is_ongoing) continue;
+      const aired = Number(u.aired || 0);
+      if (aired <= 0) continue;
+
+      const shikiId = Number(u.shikimori_id || 0);
+      const titleNorm = norm(u.title);
+      const listMatch = animeList.find(
+        (a) =>
+          (shikiId > 0 && Number(a.shikimori_id) === shikiId) ||
+          a.id === u.id ||
+          (titleNorm.length >= 2 && norm(a.title) === titleNorm)
+      );
+
+      const fromFitPulse = Math.max(Number(u.watched || 0), Number(listMatch?.progress || 0));
+      const fromStarted = Math.max(
+        shikiId > 0 ? Number(startedEpisodes[`shiki:${shikiId}`] || 0) : 0,
+        titleNorm.length >= 2 ? Number(startedEpisodes[`title:${titleNorm}`] || 0) : 0
+      );
+      const fromYanimaDom = lookupYanimaContinueEpisode(yanimaDomMap, shikiId, titleNorm);
+
+      // Show ONLY episodes that the user has NOT started watching yet!
+      const effectiveStarted = Math.max(fromFitPulse, fromStarted, fromYanimaDom);
+      const unstartedCount = aired - effectiveStarted;
+      if (unstartedCount <= 0) continue;
+
+      const nextEp = effectiveStarted + 1;
+      unstartedItems.push({
+        ...u,
+        watched: effectiveStarted,
+        next_episode: nextEp,
+        unwatched_count: unstartedCount,
+        play_url: shikiId > 0 ? `https://yanima.space/play/${shikiId}?episode=${nextEp}` : u.play_url,
+      });
+    }
+
+    if (!unstartedItems.length) {
+      removeHomeStrip();
+      return;
+    }
+
     // Match the exact horizontal inset of Yanima's own "Продолжить просмотр" heading
     const parentRect = anchor.parentElement.getBoundingClientRect();
     const headingRect = headingEl.getBoundingClientRect();
     const computedSidePad = Math.max(24, Math.min(72, Math.round(headingRect.left - parentRect.left)));
+
+    const sig =
+      unstartedItems
+        .map((it) => `${it.id}:${it.next_episode}:${it.unwatched_count}:${it.aired}`)
+        .join('|') + `@${computedSidePad}`;
+    if (sig === lastHomeStripSig && document.getElementById('fitpulse-continue-strip')) {
+      return;
+    }
+    lastHomeStripSig = sig;
 
     let strip = document.getElementById('fitpulse-continue-strip');
     if (!strip) {
@@ -579,6 +814,7 @@
     });
     refreshBtn.onclick = () => {
       refreshBtn.textContent = 'Обновляем…';
+      lastHomeStripSig = '';
       chrome.runtime.sendMessage({ type: 'FITPULSE_GET_UPDATES', force: true }, (res) => {
         if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.updates)) {
           animeUpdates = res.updates;
@@ -598,9 +834,13 @@
       paddingBottom: '6px',
     });
 
-    for (const item of ongoingOrMissing) {
+    for (const item of unstartedItems) {
       const card = document.createElement('a');
       card.href = item.play_url;
+      card.addEventListener('click', () => {
+        // Immediately mark this episode as started so it disappears from "Вышли новые серии"
+        recordStartedEpisode(item.shikimori_id, item.title, item.next_episode);
+      });
       Object.assign(card.style, {
         position: 'relative',
         flex: '0 0 282px',
@@ -760,6 +1000,15 @@
         // If user just switched from episode N -> N+1 on the same anime, mark episode N watched immediately!
         maybeAutoCompletePreviousEpisode(prevSession, next);
 
+        // Mark current opened episode as STARTED right away so it disappears from "Вышли новые серии"
+        if (next.episode != null) {
+          recordStartedEpisode(
+            next.shikimoriId,
+            best?.title || resolvedShikiInfo?.title || next.title,
+            next.episode
+          );
+        }
+
         activeSession = {
           pageKey: next.pageKey,
           shikimoriId: next.shikimoriId,
@@ -786,6 +1035,9 @@
                 const reMatched = findBestMatch(currentDetected, resolvedShikiInfo);
                 if (reMatched) selectedItemId = reMatched.id;
               }
+              if (currentDetected?.episode != null) {
+                recordStartedEpisode(requestedId, resolvedShikiInfo.title, currentDetected.episode);
+              }
               if (activeSession && activeSession.shikimoriId === requestedId) {
                 activeSession.itemId = selectedItemId || activeSession.itemId;
                 activeSession.title = resolvedShikiInfo.title || activeSession.title;
@@ -798,6 +1050,7 @@
           );
         }
       } else {
+        maybeAutoCompleteLeavingSession(prevSession);
         activeSession = null;
         resolvedShikiInfo = null;
         lastResolvedShikiId = null;
@@ -811,16 +1064,21 @@
     chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
       if (!chrome.runtime.lastError && state?.ok) {
         pageBindings = state.pageBindings || {};
+        if (state.startedEpisodes && typeof state.startedEpisodes === 'object') {
+          startedEpisodes = state.startedEpisodes;
+        }
         if (Array.isArray(state.cachedAnimeList)) animeList = state.cachedAnimeList;
         // Render cached new-episode cards IMMEDIATELY (0ms delay), then refresh silently in background!
         if (Array.isArray(state.cachedAnimeUpdates) && state.cachedAnimeUpdates.length) {
           animeUpdates = state.cachedAnimeUpdates;
+          lastHomeStripSig = '';
           renderHomeContinueStrip();
         }
       }
       chrome.runtime.sendMessage({ type: 'FITPULSE_GET_ANIME_LIST' }, (res) => {
         if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.animeList)) {
           animeList = res.animeList;
+          lastHomeStripSig = '';
         }
         lastSignature = '';
         tickDetect();
@@ -828,6 +1086,7 @@
       chrome.runtime.sendMessage({ type: 'FITPULSE_GET_UPDATES', force: false }, (res) => {
         if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.updates)) {
           animeUpdates = res.updates;
+          lastHomeStripSig = '';
           renderHomeContinueStrip();
         }
       });

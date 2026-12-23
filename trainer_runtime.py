@@ -1,5 +1,5 @@
 """AI and workout context for the web app; no messaging-platform clients."""
-import os, sys, json, time, threading, collections
+import os, sys, json, re, time, threading, collections
 from typing import Optional, List, Dict, Any
 from datetime import datetime, date, timezone, timedelta
 from config import DATA_DIR
@@ -146,9 +146,19 @@ def get_system_instruction() -> str:
 
 ТВОИ КЛЮЧЕВЫЕ КОМПЕТЕНЦИИ И ПРАВИЛА ОБЩЕНИЯ:
 1. СПОРТ И ТРЕНИРОВКИ: техника упражнений, прогрессивная перегрузка, периодизация, разминка/заминка, биомеханика, выбор рабочих весов, профилактика травм.
-2. ПИТАНИЕ, РЕЦЕПТЫ И ДОБАВКИ:
+2. ПИТАНИЕ, РЕЦЕПТЫ, ДОБАВКИ И ЗАПИСЬ БЛЮД В YAZIO:
    - Если атлет спрашивает: "Что съесть?", "Рецепт", "Варианты ужина/обеда на X ккал" — ВСЕГДА предлагай конкретные, аппетитные, легкодоступные блюда с точным расчетом граммовок, калорий и БЖУ (например: 180г запеченной куриной грудки, 200г брокколи на пару с 5г оливкового масла, 100г нежирного творога 5% с щепоткой корицы = 390 ккал, 48г белка).
    - Если спрашивает про БАДы (креатин, сывороточный протеин, омега-3, витамин D3, цинк, магний и др.) — давай научно обоснованные советы по таймингу приема и дозировкам.
+   - У ТЕБЯ ЕСТЬ ПРЯМАЯ ИНТЕГРАЦИЯ С YAZIO ДЛЯ СОЗДАНИЯ ЛИЧНЫХ БЛЮД/ПРОДУКТОВ В ГРАММАХ!
+     Когда атлет присылает рецепт/состав блюда (ингредиенты с граммовками):
+     а) Посчитай точные суммарные КБЖУ всех ингредиентов.
+     б) Определи итоговый вес готового блюда: если атлет указал вес готового — бери ровно его; если не указал — реалистично учти уварку/ужарку (мясо/курица обычно -20..25%, запеканки -10..15%, крупы/макароны с водой +150..200%, салаты без жарки 0%) и явно напиши, из какого итогового веса посчитано на 100 г.
+     в) Пересчитай точные КБЖУ строго на 100 г (или 100 мл для напитков/супов-пюре, но для обычных блюд всегда "g") готового блюда. Обязательно проверь арифметику: kcal_100 ≈ 4*protein_100 + 9*fat_100 + 4*carbs_100.
+     г) Если атлет ЯВНО попросил добавить/забить/сохранить это блюдо в YAZIO (или подтвердил добавление ранее рассчитанного блюда в диалоге, типа «да, добавляй», «забивай в YAZIO», «сохрани») — добавь в самом конце ответа ровно один служебный тег на отдельной строке (без обратных кавычек вокруг него!):
+        [[YAZIO_ADD_PRODUCT:{{"name":"Название блюда","kcal_100":148.5,"protein_100":14.2,"fat_100":4.1,"carbs_100":13.5,"base_unit":"g","portion_g":250}}]]
+        Этот тег создаст в YAZIO обычный личный продукт в граммах (НЕ рецепт на порции!) и добавит его в Избранное, чтобы атлет мог вбивать любую свою граммовку. Сервер сам выполнит запрос, уберёт тег и допишет реальный статус («✅ Добавлено в YAZIO...» или ошибку).
+     д) Если атлет просто попросил посчитать рецепт и НЕ просил пока добавлять в YAZIO — НЕ вставляй тег, покажи расчёт на 100 г и на всё блюдо и предложи: «Закинуть это блюдо в твой YAZIO как продукт в граммах?»
+     е) НИКОГДА не ври, что блюдо уже добавлено в YAZIO, если ты не вставил тег [[YAZIO_ADD_PRODUCT:...]]. Если вставил тег — не пиши «уже добавил», просто покажи расчёт, а фактический статус добавления подставит сервер.
 3. ПРОГРАММИРОВАНИЕ И IT (одна из ключевых привычек атлета — кодинг от 30 мин/день):
    - Если атлет спрашивает про программирование (Python, бэкенд, алгоритмы, базы данных, веб-разработку, чистый код или планирование учебной сессии) — отвечай на уровне опытного Senior разработчика: давай лаконичные, работающие примеры кода, архитектурные советы и понятные аналогии.
 4. КНИГИ И САМОРАЗВИТИЕ (привычка — чтение от 10 страниц/день):
@@ -171,6 +181,83 @@ def get_system_instruction() -> str:
         print(f"Error building system instruction: {e}")
         return _context_cache["instruction"] or "Ты — персональный спортивный тренер атлета."
 
+_YAZIO_ADD_TAG_RE = re.compile(
+    r"(?:```[a-zA-Z]*\s*)?\[\[YAZIO_ADD_PRODUCT:\s*(\{.*?\})\s*\]\](?:\s*```)?",
+    re.DOTALL,
+)
+
+
+def _process_coach_actions(reply_text: str) -> str:
+    """Executes structured backend action tags emitted by the AI coach (e.g., YAZIO custom dish creation)."""
+    if not reply_text or "YAZIO_ADD_PRODUCT" not in reply_text:
+        return reply_text
+
+    matches = list(_YAZIO_ADD_TAG_RE.finditer(reply_text))
+    if not matches:
+        return reply_text
+
+    cleaned_reply = _YAZIO_ADD_TAG_RE.sub("", reply_text).strip()
+    action_notes: List[str] = []
+
+    for m in matches[:3]:
+        raw_json = m.group(1).strip()
+        try:
+            data = json.loads(raw_json)
+            if not isinstance(data, dict):
+                raise ValueError("Ожидался JSON-объект")
+
+            name = str(data.get("name") or "").strip()
+            prot = float(data.get("protein_100", data.get("protein", 0)) or 0)
+            fat = float(data.get("fat_100", data.get("fat", 0)) or 0)
+            carb = float(data.get("carbs_100", data.get("carbs", 0)) or 0)
+            kcal_raw = data.get("kcal_100", data.get("calories_100", data.get("kcal")))
+            kcal = float(kcal_raw) if kcal_raw is not None else round(prot * 4.0 + fat * 9.0 + carb * 4.0, 1)
+            if kcal <= 0 and (prot > 0 or fat > 0 or carb > 0):
+                kcal = round(prot * 4.0 + fat * 9.0 + carb * 4.0, 1)
+
+            base_unit = str(data.get("base_unit") or "g").strip().lower()
+            portion_g = data.get("portion_g")
+            producer = data.get("producer") or "Домашнее"
+
+            if not coach.yazio.is_configured():
+                action_notes.append(
+                    "⚠️ *YAZIO не подключён на сервере* — не удалось автоматически сохранить блюдо."
+                )
+                continue
+
+            result = coach.yazio.create_custom_product(
+                name=name,
+                kcal_per_100g=kcal,
+                protein_per_100g=prot,
+                fat_per_100g=fat,
+                carbs_per_100g=carb,
+                base_unit=base_unit,
+                producer=producer,
+                portion_g=portion_g,
+                add_to_favorites=True,
+            )
+            unit_ru = "мл" if result["base_unit"] == "ml" else "г"
+            p100 = result["per_100"]
+            fav_note = "⭐ Также добавлено в Избранное YAZIO." if result.get("favorited") else "🔎 Найдёшь в разделе «Мои продукты» / поиске YAZIO."
+            action_notes.append(
+                f"✅ *Добавлено в YAZIO как продукт (в граммах):* «{result['name']}»\n"
+                f"• На 100 {unit_ru}: *{p100['calories']} ккал* · Б *{p100['protein']} г* · Ж *{p100['fat']} г* · У *{p100['carbs']} г*\n"
+                f"{fav_note}\n"
+                f"Теперь просто выбери его в YAZIO и вбивай нужную граммовку!"
+            )
+        except Exception as err:
+            print(f"[CoachAction] YAZIO_ADD_PRODUCT failed: {err}")
+            action_notes.append(
+                f"⚠️ *Не удалось автоматически сохранить блюдо в YAZIO:* {err}"
+            )
+
+    if not action_notes:
+        return cleaned_reply
+    if not cleaned_reply:
+        return "\n\n".join(action_notes)
+    return cleaned_reply + "\n\n" + "\n\n".join(action_notes)
+
+
 def ask_gemini_ai(user_question: str, force_llm: bool = False, history: Optional[List[Dict[str, str]]] = None, extra_context: str = "", context_only: bool = False) -> str:
     """Uses Gemini API with cascaded model fallbacks, multi-turn history context, and robust error handling."""
     q_lower = user_question.lower().strip()
@@ -181,9 +268,10 @@ def ask_gemini_ai(user_question: str, force_llm: bool = False, history: Optional
         "?" in user_question or
         any(q_lower.startswith(p) for p in [
             "что ", "как ", "почему ", "сколько ", "посоветуй", "подскажи", "какой ", "какая ", "какие ",
-            "рецепт", "приготов", "вариант", "идеи", "можно ли", "стоит ли", "код", "прог", "книг", "напиши"
+            "рецепт", "приготов", "вариант", "идеи", "можно ли", "стоит ли", "код", "прог", "книг", "напиши",
+            "добавь", "забей", "сохрани", "занеси"
         ]) or
-        any(w in q_lower for w in ["рецепт", "приготовить", "что съесть", "посоветуй", "python", "питон", "программир", "книг", "прочита"])
+        any(w in q_lower for w in ["рецепт", "приготовить", "что съесть", "посоветуй", "python", "питон", "программир", "книг", "прочита", "yazio", "язио", "блюд"])
     )
 
     if not is_conversational:
@@ -250,7 +338,7 @@ def ask_gemini_ai(user_question: str, force_llm: bool = False, history: Optional
                         config={"system_instruction": system_instruction}
                     )
                     if response and response.text:
-                        return response.text
+                        return _process_coach_actions(response.text)
                 except Exception as model_err:
                     print(f"Model {model_name} failed ({type(model_err).__name__}: {model_err}), trying fallback...")
                     continue

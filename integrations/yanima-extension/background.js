@@ -1,5 +1,9 @@
 const DEFAULT_SERVER = 'https://fitness-bot-9f8m.onrender.com';
 
+function normTitleKey(str) {
+  return (str || '').toLowerCase().normalize('NFKC').replace(/[^a-zа-яё0-9]/gi, '');
+}
+
 async function getConfig() {
   const data = await chrome.storage.local.get({
     serverUrl: DEFAULT_SERVER,
@@ -7,6 +11,7 @@ async function getConfig() {
     autoSync: true,
     syncedKeys: {},
     pageBindings: {},
+    startedEpisodes: {},
     cachedAnimeList: [],
     cachedAnimeUpdates: [],
     lastSynced: null,
@@ -17,10 +22,44 @@ async function getConfig() {
     autoSync: data.autoSync !== false,
     syncedKeys: data.syncedKeys || {},
     pageBindings: data.pageBindings || {},
+    startedEpisodes: data.startedEpisodes && typeof data.startedEpisodes === 'object' ? data.startedEpisodes : {},
     cachedAnimeList: Array.isArray(data.cachedAnimeList) ? data.cachedAnimeList : [],
     cachedAnimeUpdates: Array.isArray(data.cachedAnimeUpdates) ? data.cachedAnimeUpdates : [],
     lastSynced: data.lastSynced || null,
   };
+}
+
+async function markEpisodeStarted({ shikimoriId, title, episode }) {
+  const ep = Number(episode);
+  if (!Number.isFinite(ep) || ep < 1 || ep > 2000) {
+    const cfg = await getConfig();
+    return cfg.startedEpisodes;
+  }
+  const cfg = await getConfig();
+  const next = { ...cfg.startedEpisodes };
+  let changed = false;
+
+  const shikiNum = Number(shikimoriId);
+  if (Number.isFinite(shikiNum) && shikiNum > 0) {
+    const k = `shiki:${shikiNum}`;
+    if (ep > Number(next[k] || 0)) {
+      next[k] = ep;
+      changed = true;
+    }
+  }
+  const tKey = normTitleKey(title);
+  if (tKey.length >= 2) {
+    const k = `title:${tKey}`;
+    if (ep > Number(next[k] || 0)) {
+      next[k] = ep;
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    await chrome.storage.local.set({ startedEpisodes: next });
+  }
+  return next;
 }
 
 function buildHeaders(cfg, extra = {}) {
@@ -173,20 +212,38 @@ async function sendEpisodeToFitPulse(payload) {
     at: new Date().toISOString(),
   };
 
-  // Update cached anime progress right away
+  // Update cached anime progress and startedEpisodes right away
   let updatedList = cfg.cachedAnimeList;
+  const savedEp = Number(savedItem?.progress ?? payload.episode ?? 0);
+  const nextStarted = { ...cfg.startedEpisodes };
+  const shikiNum = Number(savedItem?.shikimori_id || payload.shikimoriId || 0);
+  if (shikiNum > 0 && savedEp > Number(nextStarted[`shiki:${shikiNum}`] || 0)) {
+    nextStarted[`shiki:${shikiNum}`] = savedEp;
+  }
+  const savedTitleKey = normTitleKey(savedItem?.title || payload.title);
+  if (savedTitleKey.length >= 2 && savedEp > Number(nextStarted[`title:${savedTitleKey}`] || 0)) {
+    nextStarted[`title:${savedTitleKey}`] = savedEp;
+  }
+
   if (savedItem?.id) {
     const exists = updatedList.some((a) => a.id === savedItem.id);
     if (exists) {
       updatedList = updatedList.map((a) =>
         a.id === savedItem.id
-          ? { ...a, progress: Number(savedItem.progress || 0), total: savedItem.total ?? a.total, status: savedItem.status }
+          ? {
+              ...a,
+              shikimori_id: savedItem.shikimori_id || a.shikimori_id || (shikiNum || null),
+              progress: Number(savedItem.progress || 0),
+              total: savedItem.total ?? a.total,
+              status: savedItem.status,
+            }
           : a
       );
     } else {
       updatedList = [
         {
           id: savedItem.id,
+          shikimori_id: savedItem.shikimori_id || (shikiNum || null),
           title: savedItem.title,
           original_title: savedItem.catalog?.original_title || '',
           catalog_title: savedItem.catalog?.title || '',
@@ -199,13 +256,44 @@ async function sendEpisodeToFitPulse(payload) {
     }
   }
 
+  // Also immediately prune/update cachedAnimeUpdates so homepage strip reflects the watched episode with 0ms lag
+  const nextCachedUpdates = (cfg.cachedAnimeUpdates || [])
+    .map((u) => {
+      const same =
+        (shikiNum > 0 && Number(u.shikimori_id) === shikiNum) ||
+        (savedItem?.id && u.id === savedItem.id) ||
+        (savedTitleKey.length >= 2 && normTitleKey(u.title) === savedTitleKey);
+      if (!same) return u;
+      const newWatched = Math.max(Number(u.watched || 0), savedEp);
+      const aired = Number(u.aired || 0);
+      if (aired <= newWatched) return null;
+      return {
+        ...u,
+        watched: newWatched,
+        next_episode: newWatched + 1,
+        unwatched_count: aired - newWatched,
+        play_url: `https://yanima.space/play/${u.shikimori_id}?episode=${newWatched + 1}`,
+      };
+    })
+    .filter(Boolean);
+
   await chrome.storage.local.set({
     syncedKeys: Object.fromEntries(entries),
     lastSynced,
     cachedAnimeList: updatedList,
+    startedEpisodes: nextStarted,
+    cachedAnimeUpdates: nextCachedUpdates,
   });
 
-  return { ok: true, action: json?.action || 'updated', item: savedItem, lastSynced, animeList: updatedList };
+  return {
+    ok: true,
+    action: json?.action || 'updated',
+    item: savedItem,
+    lastSynced,
+    animeList: updatedList,
+    startedEpisodes: nextStarted,
+    updates: nextCachedUpdates,
+  };
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -243,6 +331,17 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     fetchAnimeUpdates(Boolean(message.force))
       .then((updates) => sendResponse({ ok: true, updates }))
       .catch((err) => sendResponse({ ok: false, updates: [], error: String(err) }));
+    return true;
+  }
+
+  if (message.type === 'FITPULSE_MARK_STARTED') {
+    markEpisodeStarted({
+      shikimoriId: message.shikimoriId,
+      title: message.title,
+      episode: message.episode,
+    })
+      .then((startedEpisodes) => sendResponse({ ok: true, startedEpisodes }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }
 
