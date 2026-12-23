@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -12,6 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { api } from '../api';
@@ -35,14 +37,25 @@ const QUICK_PROMPTS = [
 
 /**
  * Полноценный экран чата с AI-тренером внутри приложения.
- * Сейчас отключён (закомментирован в App.tsx), так как основной диалог ведётся в Telegram.
- * Чтобы включить — раскомментируй блок в App.tsx.
  */
 export const CoachChatScreen: React.FC = () => {
+  const insets = useSafeAreaInsets();
   const [messages, setMessages] = useState<ChatMessage[]>([DEFAULT_GREETING]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
   const listRef = useRef<FlatList<ChatMessage>>(null);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const s1 = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const s2 = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      s1.remove();
+      s2.remove();
+    };
+  }, []);
 
   useEffect(() => {
     void (async () => {
@@ -138,9 +151,12 @@ export const CoachChatScreen: React.FC = () => {
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[
+        styles.container,
+        { paddingBottom: keyboardVisible ? 10 : Math.max(84, insets.bottom + 66) },
+      ]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={90}
+      keyboardVerticalOffset={insets.top + 58}
     >
       <View style={styles.headerRow}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -159,6 +175,8 @@ export const CoachChatScreen: React.FC = () => {
         data={messages}
         keyExtractor={(item) => item.id}
         contentContainerStyle={styles.listContent}
+        keyboardDismissMode="interactive"
+        keyboardShouldPersistTaps="handled"
         onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: true })}
         renderItem={({ item }) => {
           const isUser = item.sender === 'user';
@@ -180,6 +198,7 @@ export const CoachChatScreen: React.FC = () => {
         showsHorizontalScrollIndicator={false}
         style={styles.promptsBar}
         contentContainerStyle={{ gap: 6, paddingHorizontal: 14 }}
+        keyboardShouldPersistTaps="handled"
       >
         {QUICK_PROMPTS.map((q) => (
           <Pressable key={q} style={styles.promptChip} onPress={() => void handleSend(q)}>
@@ -196,8 +215,8 @@ export const CoachChatScreen: React.FC = () => {
           value={input}
           onChangeText={setInput}
           editable={!sending}
-          returnKeyType="send"
-          onSubmitEditing={() => void handleSend()}
+          multiline
+          maxLength={4000}
         />
         <Pressable
           style={[styles.sendBtn, (!input.trim() || sending) && { opacity: 0.5 }]}
@@ -216,7 +235,7 @@ export const CoachChatScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: colors.bg, paddingBottom: 88 },
+  container: { flex: 1, backgroundColor: colors.bg },
   headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -261,6 +280,7 @@ const styles = StyleSheet.create({
   promptText: { fontSize: 11, color: colors.textSecondary },
   inputRow: {
     flexDirection: 'row',
+    alignItems: 'flex-end',
     gap: 8,
     paddingHorizontal: 14,
     paddingTop: 6,
@@ -273,6 +293,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     paddingHorizontal: 14,
     paddingVertical: 10,
+    maxHeight: 110,
     color: colors.text,
     fontSize: 15,
   },

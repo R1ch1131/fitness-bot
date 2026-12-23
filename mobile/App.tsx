@@ -35,19 +35,15 @@ import { MediaScreen } from './src/screens/MediaScreen';
 import { LibraryScreen } from './src/screens/LibraryScreen';
 import { WeeklyScreen } from './src/screens/WeeklyScreen';
 import { NotificationsScreen } from './src/screens/NotificationsScreen';
-// Чат с AI-тренером готов, но пока отключён (основной диалог ведётся в Telegram).
-// Чтобы вернуть вкладку «AI Тренер» в приложение — раскомментируй импорт ниже,
-// добавь 'chat' в TabId, раскомментируй элемент в TABS и блок рендера в renderBody().
-// import { CoachChatScreen } from './src/screens/CoachChatScreen';
+import { CoachChatScreen } from './src/screens/CoachChatScreen';
 
-type TabId = 'dashboard' | 'media' | 'library' | 'weekly';
-// type TabId = 'dashboard' | 'media' | 'library' | 'chat' | 'weekly';
+type TabId = 'dashboard' | 'media' | 'library' | 'chat' | 'weekly';
 
 const TABS: { id: TabId; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { id: 'dashboard', label: 'Обзор', icon: 'grid-outline' },
   { id: 'media', label: 'Досуг', icon: 'game-controller-outline' },
   { id: 'library', label: 'Книги', icon: 'book-outline' },
-  // { id: 'chat', label: 'AI Тренер', icon: 'chatbubble-ellipses-outline' },
+  { id: 'chat', label: 'Тренер', icon: 'chatbubble-ellipses-outline' },
   { id: 'weekly', label: 'Неделя', icon: 'calendar-outline' },
 ];
 
@@ -322,8 +318,8 @@ function FitPulseApp() {
             onDeleteBook={handleDeleteBook}
           />
         );
-      // case 'chat':
-      //   return <CoachChatScreen />;
+      case 'chat':
+        return <CoachChatScreen />;
       case 'weekly':
         return (
           <WeeklyScreen
@@ -434,7 +430,10 @@ function FitPulseApp() {
                     size={20}
                     color={active ? colors.accent : colors.textMuted}
                   />
-                  <Text style={[styles.navLabel, active && styles.navLabelActive]}>
+                  <Text
+                    style={[styles.navLabel, active && styles.navLabelActive]}
+                    numberOfLines={1}
+                  >
                     {item.label}
                   </Text>
                 </Pressable>

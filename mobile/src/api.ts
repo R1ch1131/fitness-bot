@@ -316,7 +316,7 @@ export const api = {
     apiFetch<{ reply: string }>('/api/chat', {
       method: 'POST',
       body: { message, history },
-      timeoutMs: 45_000,
+      timeoutMs: 90_000,
       includeHealthAuth: true,
     }),
 };
