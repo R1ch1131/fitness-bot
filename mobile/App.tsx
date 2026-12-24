@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
+  Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -52,6 +54,18 @@ function FitPulseApp() {
   const initialDate = getGMT6Info();
   const [tab, setTab] = useState<TabId>('dashboard');
   const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+
+  useEffect(() => {
+    const showEv = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEv = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const s1 = Keyboard.addListener(showEv, () => setKeyboardOpen(true));
+    const s2 = Keyboard.addListener(hideEv, () => setKeyboardOpen(false));
+    return () => {
+      s1.remove();
+      s2.remove();
+    };
+  }, []);
 
   const [todayKey] = useState<DayKey>(initialDate.dayKey);
   const [selectedDay, setSelectedDay] = useState<DayKey>(initialDate.dayKey);
@@ -404,8 +418,8 @@ function FitPulseApp() {
       {/* Main Content */}
       <View style={styles.body}>{renderBody()}</View>
 
-      {/* Floating Bottom Navigation */}
-      {!notificationsOpen && (
+      {/* Floating Bottom Navigation (hide while typing in chat so it never overlaps input) */}
+      {!notificationsOpen && !(tab === 'chat' && keyboardOpen) && (
         <View
           style={[
             styles.navWrapper,

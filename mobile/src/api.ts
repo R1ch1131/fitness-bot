@@ -303,13 +303,13 @@ export const api = {
       { method: 'DELETE' }
     ),
 
-  // AI Coach Chat (ready when in-app chat is enabled)
+  // AI Coach Chat
   getChatHistory: () =>
     apiFetch<{ messages: ChatMessage[] }>('/api/chat/history', { includeHealthAuth: true }),
-  saveChatHistory: (messages: ChatMessage[]) =>
-    apiFetch<{ status: string }>('/api/chat/history', {
+  saveChatHistory: (messages: ChatMessage[], clear = false) =>
+    apiFetch<{ status: string; messages?: ChatMessage[] }>('/api/chat/history', {
       method: 'POST',
-      body: { messages },
+      body: { messages, clear },
       includeHealthAuth: true,
     }),
   sendChatMessage: (message: string, history: { role: string; text: string }[]) =>
