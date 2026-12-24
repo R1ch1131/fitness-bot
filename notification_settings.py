@@ -106,11 +106,35 @@ def dispatch_workout_push(pending, now):
         return 0
     from push_service import is_web_push_enabled, send_push_notification
     from telegram_bot import send_notification as send_telegram_notification
+
+    workout_id = str(pending.get("workout_id") or int(now))
+    workout_title = pending.get("workout_title", "Тренировка")
+    delay_min = settings["checkin"]["delay_minutes"]
     title = "Как прошла тренировка? 💪"
-    body = f"После «{pending.get('workout_title', 'Тренировка')}» прошло {settings['checkin']['delay_minutes']} мин. Расскажи, как самочувствие."
-    tg_sent = send_telegram_notification(title, body, tag=f"workout-{pending.get('workout_id')}")
+    body = f"После «{workout_title}» прошло {delay_min} мин. Расскажи, как самочувствие."
+
+    # Mirror post-workout check-in prompt into shared FitPulse Coach chat history (idempotent by workout_id)
+    try:
+        from chat_store import append_message
+        sent_dt = datetime.fromtimestamp(now, TZ)
+        chat_text = (
+            f"**{title}**\n"
+            f"{body}\n"
+            "Напиши, как дались веса, на что обратить внимание или что беспокоило — разберу вместе с данными из Hevy."
+        )
+        append_message({
+            "id": f"workout-checkin-{workout_id}",
+            "sender": "coach",
+            "text": chat_text,
+            "timestamp": sent_dt.strftime("%d.%m · %H:%M"),
+            "created_at": sent_dt.isoformat(),
+        })
+    except Exception as error:
+        print(f"[WorkoutCheckin] Chat history append note: {type(error).__name__}")
+
+    tg_sent = send_telegram_notification(title, body, tag=f"workout-{workout_id}")
     web_sent = send_push_notification(
-        title, body, url="/?tab=chat", tag=f"workout-{pending.get('workout_id')}",
+        title, body, url="/?tab=chat", tag=f"workout-{workout_id}",
     ) if is_web_push_enabled() else 0
     return tg_sent or web_sent
 
