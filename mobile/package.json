@@ -21,7 +21,8 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "web": "expo start --web"
+    "web": "expo start --web",
+    "build:ipa": "node scripts/build-ipa-local.mjs"
   },
   "private": true
 }

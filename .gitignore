@@ -13,3 +13,5 @@ vapid_keys.json
 push_subscriptions.json
 private_key.pem
 public_key.pem
+mobile/.base-ipa/
+*.ipa
