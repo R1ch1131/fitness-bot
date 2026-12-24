@@ -30,9 +30,9 @@ DEFAULT_HABITS = [
     },
     {
         "id": "gym",
-        "title": "Зал по будням (Hevy)",
+        "title": "Зал (3 раза в неделю · Hevy)",
         "category": "Спорт",
-        "target_days": 5,
+        "target_days": 3,
         "history": {},
         "created_at": "2026-10-14"
     },

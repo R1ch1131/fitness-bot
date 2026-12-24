@@ -50,10 +50,18 @@ def get_system_instruction() -> str:
             coach.reload(auto_sync=True)
 
         prof = coach.yazio.get_user_profile() if coach.yazio.is_configured() else {}
-        w_cur = prof.get("current_weight_kg", 98.8)
+        w_cur = prof.get("current_weight_kg")
         h_cur = prof.get("height_cm", 182)
         age = prof.get("age", 22)
         start_w = prof.get("start_weight_kg", 103.0)
+        if isinstance(w_cur, (int, float)):
+            prot_min = round(w_cur * 1.6)
+            prot_max = round(w_cur * 2.0)
+            prot_range_str = f"{prot_min}-{prot_max} г/день (1.6-2.0 г/кг)"
+            weight_line = f"{w_cur} кг (данные из YAZIO; стартовый вес: {start_w} кг, сброшено: {abs(w_cur - start_w):.1f} кг, цель: 80 кг)"
+        else:
+            prot_range_str = "1.6-2.0 г на кг веса"
+            weight_line = f"нет свежих данных из YAZIO (стартовый вес: {start_w} кг, цель: 80 кг)"
 
         routines_context = ""
         for r in coach.routines:
@@ -72,7 +80,7 @@ def get_system_instruction() -> str:
                     weekly_nut_text = (
                         f"За последние 7 дней (с {wn.get('start_date')} по {wn.get('end_date')}):\n"
                         f"- Средний калораж: {wn.get('avg_calories')} ккал/день\n"
-                        f"- Средний белок: {wn.get('avg_protein')} г/день (целевая норма: 158-198 г)\n"
+                        f"- Средний белок: {wn.get('avg_protein')} г/день (целевая норма: {prot_range_str})\n"
                         f"- Средние жиры: {wn.get('avg_fat')} г/день\n"
                         f"- Средние углеводы: {wn.get('avg_carbs')} г/день\n"
                         f"- По дням недели: {days_str}"
@@ -129,8 +137,8 @@ def get_system_instruction() -> str:
 Ты — универсальный персональный AI-наставник, элитный спортивный тренер, нутрициолог, кулинарный шеф и ментор по саморазвитию и программированию для атлета.
 Текущая дата и время: {today_date_str} ({today_weekday}), {current_time_str} GMT+6.
 - Атлет: Мужчина, Возраст: {age} года (30.06.2004), Рост: {h_cur} см.
-- Вес: {w_cur} кг (начальный вес: {start_w} кг, сброшено: {abs(w_cur - start_w):.1f} кг, цель: 80 кг). Текущий режим: качественная сушка/похудение с сохранением сухой мышечной массы, дефицит калорий (~1900-2000 ккал/день), белок 160-200 г/день.
-- Тренировочные программы в Hevy (5-дневный сплит):
+- Вес: {weight_line}. Текущий режим: качественная сушка/похудение с сохранением сухой мышечной массы, дефицит калорий (~1900-2000 ккал/день), белок {prot_range_str}.
+- Тренировочный график в Hevy: 3 силовые тренировки в неделю. Программы из Hevy:
 {routines_context}
 - Последняя проведенная тренировка: {last_w_str}.
 {recent_feedback_context}- Кардио: бег 3-4 км в темпе ~10 км/ч (в день ног — ходьба в гору для защиты коленей).

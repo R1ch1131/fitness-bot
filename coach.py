@@ -234,27 +234,24 @@ class AIHevyCoach:
 
         last_w = self.analyzer.get_latest_workout()
         last_title = last_w.get("title", "").strip().lower() if last_w else ""
+        last_routine_id = last_w.get("routine_id") if last_w else None
 
-        # Order of the 5-day split
-        routine_order = ["понедельник", "вторник", "среда", "четверг", "пятница"]
-
-        next_routine_name = "понедельник"
-        for i, name in enumerate(routine_order):
-            if name in last_title:
-                next_index = (i + 1) % len(routine_order)
-                next_routine_name = routine_order[next_index]
-                break
-
-        # Find the matching routine in cached routines
+        # Cycle through the athlete's actual Hevy routines (supports 3-day or any custom split)
         target_routine = None
-        for r in self.routines:
-            r_title = r.get("title", "").strip().lower()
-            if next_routine_name in r_title:
-                target_routine = r
-                break
-
-        if not target_routine and self.routines:
-            target_routine = self.routines[0]
+        if self.routines:
+            matched_idx = None
+            for idx, r in enumerate(self.routines):
+                if last_routine_id and r.get("id") == last_routine_id:
+                    matched_idx = idx
+                    break
+                r_title = r.get("title", "").strip().lower()
+                if last_title and r_title and (r_title == last_title or r_title in last_title or last_title in r_title):
+                    matched_idx = idx
+                    break
+            if matched_idx is not None:
+                target_routine = self.routines[(matched_idx + 1) % len(self.routines)]
+            else:
+                target_routine = self.routines[0]
 
         if not target_routine:
             return "Не удалось определить следующую программу тренировок. Попробуйте нажать кнопку Синхронизация."
@@ -370,8 +367,9 @@ class AIHevyCoach:
             lines = []
             prefix = "(Вчера)" if is_yesterday else "(Сегодня)"
             lines.append(f"🥗 *Сводка питания YAZIO {prefix} — {summary['date']}*")
-            if prof:
-                lines.append(f"⚖️ Текущий вес: *{prof['current_weight_kg']} кг* ({prof['weight_change_kg']:+.1f} кг от старта)\n")
+            if prof and prof.get("current_weight_kg") is not None:
+                delta_s = f" ({prof['weight_change_kg']:+.1f} кг от старта)" if prof.get("weight_change_kg") is not None else ""
+                lines.append(f"⚖️ Текущий вес: *{prof['current_weight_kg']} кг*{delta_s}\n")
             else:
                 lines.append("")
 
@@ -406,17 +404,21 @@ class AIHevyCoach:
 
             lines.append("━━━━━━━━━━━━━━━━━━━━")
             lines.append("💡 *Рекомендации тренера под ваш вес:*")
-            cur_weight = prof["current_weight_kg"] if prof else 98.8
-            opt_prot_min = round(cur_weight * 1.6)
-            opt_prot_max = round(cur_weight * 2.0)
+            cur_weight = prof.get("current_weight_kg") if prof else None
+            if cur_weight is not None:
+                opt_prot_min = round(cur_weight * 1.6)
+                opt_prot_max = round(cur_weight * 2.0)
 
-            if prot >= opt_prot_min:
-                lines.append(f"1. *Белок закрыт отлично*: {prot:.0f} г покрывает норму 1.6–2.0 г/кг ({opt_prot_min}–{opt_prot_max} г для веса {cur_weight} кг). Это защищает мышечную ткань от катаболизма во время похудения.")
+                if prot >= opt_prot_min:
+                    lines.append(f"1. *Белок закрыт отлично*: {prot:.0f} г покрывает норму 1.6–2.0 г/кг ({opt_prot_min}–{opt_prot_max} г для веса {cur_weight} кг). Это защищает мышечную ткань от катаболизма во время похудения.")
+                else:
+                    lines.append(f"1. *Белок желательно поднять*: Для сохранения сухой мышечной массы при весе {cur_weight} кг оптимум — *{opt_prot_min}–{opt_prot_max} г белка* (1.6–2.0 г/кг). Добавьте творог, куриное филе, яйца, тунец или протеин.")
+
+                if cal < 2100 and cal > 0:
+                    bmr_est = round(10 * cur_weight + 6.25 * (prof.get("height_cm") or 182) - 5 * (prof.get("age") or 22) + 5)
+                    lines.append(f"2. *Дефицит калорий*: Базовый метаболизм (BMR) при весе {cur_weight} кг составляет ~{bmr_est:,} ккал. Потребление ~1,700–2,000 ккал дает стабильный сброс жира — следите за самочувствием и рабочими весами в зале.")
             else:
-                lines.append(f"1. *Белок желательно поднять*: Для сохранения сухой мышечной массы при весе {cur_weight} кг оптимум — *{opt_prot_min}–{opt_prot_max} г белка* (1.6–2.0 г/кг). Добавьте творог, куриное филе, яйца, тунец или протеин.")
-
-            if cal < 2100 and cal > 0:
-                lines.append(f"2. *Глубокий дефицит калорий*: Базовый расход (BMR) при весе {cur_weight} кг и росте 182 см составляет ~2,025 ккал. С силовыми и бегом расход достигает ~3,000 ккал. Потребление ~1,700–2,000 ккал дает быстрый сброс жира, но следите за самочувствием: если силовые веса начнут падать, поднимите калораж до 2,200–2,300 ккал.")
+                lines.append("1. *Белок*: держи ориентир 1.6–2.0 г на кг актуального веса из YAZIO.")
 
             return "\n".join(lines)
         except Exception as e:
@@ -436,10 +438,18 @@ class AIHevyCoach:
             lines.append("🥗 *Недельный отчет по питанию (YAZIO)*")
             lines.append(f"📅 Период: *с {weekly['start_date']} по {weekly['end_date']}* (за 7 дней)\n")
 
+            cur_weight = None
+            try:
+                prof = self.yazio.get_user_profile()
+                cur_weight = prof.get("current_weight_kg")
+            except Exception:
+                pass
+            prot_goal_label = f"{round(cur_weight * 1.6)}–{round(cur_weight * 2.0)} г" if cur_weight else "1.6–2.0 г/кг"
+
             lines.append("━━━━━━━━━━━━━━━━━━━━")
             lines.append("📊 *Среднесуточные показатели:*")
             lines.append(f"• 🔥 Средний калораж: *{weekly['avg_calories']:,} ккал/день*")
-            lines.append(f"• 🥩 Средний белок: *{weekly['avg_protein']} г/день* (цель: 158–198 г)")
+            lines.append(f"• 🥩 Средний белок: *{weekly['avg_protein']} г/день* (цель: {prot_goal_label})")
             lines.append(f"• 🥑 Средние жиры: *{weekly['avg_fat']} г/день*")
             lines.append(f"• 🍞 Средние углеводы: *{weekly['avg_carbs']} г/день*\n")
 
@@ -456,18 +466,15 @@ class AIHevyCoach:
 
             lines.append("━━━━━━━━━━━━━━━━━━━━")
             lines.append("💡 *Оценка тренера:*")
-            cur_weight = 98.8
-            try:
-                prof = self.yazio.get_user_profile()
-                cur_weight = prof.get("current_weight_kg", 98.8)
-            except Exception:
-                pass
 
-            opt_prot = round(cur_weight * 1.6)
-            if weekly['avg_protein'] >= opt_prot:
-                lines.append(f"1. *Белок в норме*: средние {weekly['avg_protein']} г/день уверенно покрывают норму 1.6 г/кг для веса {cur_weight} кг. Мышцы надежно защищены от катаболизма!")
+            if cur_weight:
+                opt_prot = round(cur_weight * 1.6)
+                if weekly['avg_protein'] >= opt_prot:
+                    lines.append(f"1. *Белок в норме*: средние {weekly['avg_protein']} г/день уверенно покрывают норму 1.6 г/кг для веса {cur_weight} кг. Мышцы надежно защищены от катаболизма!")
+                else:
+                    lines.append(f"1. *Просадка по белку*: средние *{weekly['avg_protein']} г/день* ниже рекомендуемой планки *{opt_prot} г/день* (1.6 г/кг для веса {cur_weight} кг). Обратите внимание на дни с низким белком (<100 г) и добавьте творог, куриное филе, тунец или протеиновый коктейль.")
             else:
-                lines.append(f"1. *Просадка по белку*: средние *{weekly['avg_protein']} г/день* ниже рекомендуемой планки *{opt_prot} г/день* (1.6 г/кг для веса {cur_weight} кг). Обратите внимание на дни с низким белком (<100 г) и добавьте творог, куриное филе, тунец или протеиновый коктейль.")
+                lines.append("1. *Белок*: ориентируйся на 1.6–2.0 г на кг актуального веса из YAZIO.")
 
             if weekly['avg_calories'] > 0 and weekly['avg_calories'] < 2000:
                 lines.append(f"2. *Качественный дефицит*: Средний калораж {weekly['avg_calories']:,} ккал/день создает отличный дефицит в ~1,000–1,200 ккал от расхода (TDEE ~3,100 ккал). При этом следите за самочувствием и силовыми весами в зале.")
@@ -537,19 +544,23 @@ class AIHevyCoach:
         if not self.yazio.is_configured():
             return "YAZIO не авторизован."
         prof = self.yazio.get_user_profile()
-        w = prof["current_weight_kg"]
-        h = prof["height_cm"]
-        age = prof["age"]
+        w = prof.get("current_weight_kg")
+        h = prof.get("height_cm", 182)
+        age = prof.get("age", 22)
+        if w is None:
+            return "⚠️ Не удалось получить актуальный вес из YAZIO. Попробуй позже."
         bmr = round(10 * w + 6.25 * h - 5 * age + 5)
         tdee = round(bmr * 1.55)
+        change = prof.get("weight_change_kg")
+        change_str = f"{abs(change):.1f} кг" if change is not None else "—"
 
         lines = [
             "👤 *Профиль спортсмена (YAZIO)*\n",
             f"• Возраст: *{age} года* (родился 30.06.2004)",
             f"• Рост: *{h} см*  |  Пол: Мужской",
             f"• Текущий вес: *{w} кг*",
-            f"• Стартовый вес: *{prof['start_weight_kg']} кг*",
-            f"• Сброшено: *{abs(prof['weight_change_kg']):.1f} кг* 🔥 (цель: 80.0 кг)\n",
+            f"• Стартовый вес: *{prof.get('start_weight_kg', 103.0)} кг*",
+            f"• Сброшено: *{change_str}* 🔥 (цель: 80.0 кг)\n",
             "━━━━━━━━━━━━━━━━━━━━",
             "📊 *Энергетический баланс:*",
             f"• Базовый метаболизм (BMR): *~{bmr:,.0f} ккал/день*",
@@ -741,10 +752,15 @@ class AIHevyCoach:
             f"• Изменение за неделю: {w_delta_str}"
         )
 
+        ref_w = last_weight or first_weight
+        prot_target_min = round(ref_w * 1.6) if ref_w else 135
+        prot_target_max = round(ref_w * 2.0) if ref_w else 170
+        prot_target_label = f"{prot_target_min}–{prot_target_max} г"
+
         nut_summary = (
             f"🥗 *Питание за неделю (в среднем за {logged_days_count} дн.):*\n"
             f"• Калораж: *{avg_cal:,} ккал/день*\n"
-            f"• Белки: *{avg_prot} г/день* (целевая норма: 158–198 г)\n"
+            f"• Белки: *{avg_prot} г/день* (целевая норма: {prot_target_label})\n"
             f"• Жиры: *{avg_fat} г/день*  |  Углеводы: *{avg_carb} г/день*"
         )
 
@@ -756,7 +772,7 @@ class AIHevyCoach:
 
         # Coaching conclusion
         coach_advice = []
-        if avg_prot >= 155:
+        if avg_prot >= prot_target_min:
             coach_advice.append("✅ *Белок в идеале*: мышцы надёжно защищены от катаболизма во время дефицита.")
         elif avg_prot > 0:
             coach_advice.append("⚠️ *Белок чуть ниже нормы*: постарайся добавить 1–2 порции нежирного творога, филе или протеина.")
@@ -790,10 +806,12 @@ class AIHevyCoach:
         tz_gmt6 = timezone(timedelta(hours=6))
         today = datetime.now(tz_gmt6).date()
 
-        # Biometrics
+        # Biometrics (live from YAZIO)
         prof = self.yazio.get_user_profile() if self.yazio.is_configured() else {}
-        start_w = 103.0
-        cur_w = prof.get("current_weight_kg", 97.9)
+        start_w = prof.get("start_weight_kg") or 103.0
+        cur_w = prof.get("current_weight_kg")
+        if cur_w is None:
+            return "⚠️ Не удалось загрузить актуальный вес из YAZIO для расчёта прогноза. Попробуй чуть позже."
         goal_w = 80.0
 
         total_to_lose = start_w - goal_w  # 23.0 kg
@@ -874,7 +892,7 @@ class AIHevyCoach:
             f"{milestones_text}\n\n"
             f"━━━━━━━━━━━━━━━━━━━━\n"
             f"💡 *Совет тренера:*\n"
-            f"При умеренном дефиците (~1,900–2,100 ккал) и белке 160г+ ты надежно защищаешь мышечную массу. Продолжай 5-дневный сплит Hevy и финишный бег 3–4 км — результат неизбежен! 🚀"
+            f"При умеренном дефиците (~1,900–2,100 ккал) и белке {round(cur_w * 1.6)}г+ ты надежно защищаешь мышечную массу. Продолжай 3 силовые тренировки в неделю в Hevy и кардио — результат неизбежен! 🚀"
         )
 
     def get_evening_nutrition_checkin(self, target_date=None) -> str:
@@ -893,8 +911,14 @@ class AIHevyCoach:
         fat = round(summary.get("fat", 0), 1)
         carb = round(summary.get("carbs", 0), 1)
 
-        target_cal = 2100
-        target_prot = 160.0
+        target_cal = round(summary.get("goals", {}).get("calories") or 2100)
+        cur_w = None
+        try:
+            prof = self.yazio.get_user_profile()
+            cur_w = prof.get("current_weight_kg")
+        except Exception:
+            pass
+        target_prot = float(round(cur_w * 1.6)) if cur_w else float(round(summary.get("goals", {}).get("protein") or 140))
 
         prot_rem = round(target_prot - prot, 1)
         cal_rem = round(target_cal - cal)

@@ -11,6 +11,7 @@ YAZIO_TOKEN_FILE = DATA_DIR / "yazio_token.txt"
 YAZIO_V22_TOKEN_FILE = DATA_DIR / "yazio_v22_token.txt"
 NUTRITION_CACHE_FILE = DATA_DIR / "nutrition_cache.json"
 PRODUCTS_CACHE_FILE = DATA_DIR / "products_cache.json"
+PROFILE_CACHE_FILE = DATA_DIR / "profile_cache.json"
 
 YAZIO_API_BASE = "https://yzapi.yazio.com"
 YAZIO_API_V22 = "v22"
@@ -94,8 +95,38 @@ class YazioManager:
                     print(f"Ошибка повторной авторизации YAZIO: {auth_err}")
             raise
 
+    def _load_profile_cache(self) -> Optional[Dict[str, Any]]:
+        if PROFILE_CACHE_FILE.exists():
+            try:
+                data = json.loads(PROFILE_CACHE_FILE.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("current_weight_kg") is not None:
+                    return data
+            except Exception:
+                pass
+        return None
+
+    def _save_profile_cache(self, profile: Dict[str, Any]) -> None:
+        try:
+            PROFILE_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PROFILE_CACHE_FILE.write_text(json.dumps(profile, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _fetch_latest_weight_v22(self, today_str: str) -> Optional[float]:
+        """Fallback lookup for the latest logged weight via YAZIO v22 bodyvalues endpoint."""
+        try:
+            resp = self._v22_request("GET", f"user/bodyvalues/weight/last?date={today_str}", timeout=12)
+            if resp.ok:
+                data = resp.json()
+                val = data.get("value") if isinstance(data, dict) else None
+                if isinstance(val, (int, float)) and 30 <= float(val) <= 250:
+                    return round(float(val), 1)
+        except Exception:
+            pass
+        return None
+
     def get_user_profile(self) -> Dict[str, Any]:
-        """Fetches personal metrics (weight, height, age, goal) from YAZIO."""
+        """Fetches live personal metrics (weight, height, age, goal) strictly from YAZIO."""
         if not self.client or not self.token:
             if self.email and self.password:
                 self.authenticate(self.email, self.password)
@@ -111,45 +142,57 @@ class YazioManager:
             # Calculate age
             dob_str = user.get("date_of_birth")
             age = 0
+            today = datetime.now(timezone(timedelta(hours=6))).date()
             if dob_str:
                 dob = datetime.strptime(dob_str, "%Y-%m-%d").date()
-                today = datetime.now(timezone(timedelta(hours=6))).date()
                 age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
 
-            # Fetch recent weight
-            start_d = (datetime.now(timezone(timedelta(hours=6))).date() - timedelta(days=30)).strftime("%Y-%m-%d")
-            end_d = datetime.now(timezone(timedelta(hours=6))).date().strftime("%Y-%m-%d")
-            weights = self._execute_with_retry(fetch_weight_range, self.client, start_d, end_d)
+            # Fetch recent weight (180-day window so occasional weigh-ins are never missed)
+            start_d = (today - timedelta(days=180)).strftime("%Y-%m-%d")
+            end_d = today.strftime("%Y-%m-%d")
+            weights = self._execute_with_retry(fetch_weight_range, self.client, start_d, end_d) or {}
 
-            latest_weight = user.get("start_weight", 97.9)
+            latest_weight: Optional[float] = None
             if weights:
                 latest_date = max(weights.keys())
-                latest_weight = round(weights[latest_date], 1)
+                latest_weight = round(float(weights[latest_date]), 1)
+            if latest_weight is None:
+                latest_weight = self._fetch_latest_weight_v22(end_d)
+            if latest_weight is None and user.get("start_weight") is not None:
+                latest_weight = round(float(user["start_weight"]), 1)
 
-            start_weight = user.get("start_weight", 103.0)
+            start_weight = round(float(user["start_weight"]), 1) if user.get("start_weight") is not None else 103.0
+            weight_change = round(latest_weight - start_weight, 1) if latest_weight is not None else None
 
-            return {
+            profile = {
                 "sex": user.get("sex", "male"),
-                "height_cm": int(user.get("body_height", 182)),
+                "height_cm": int(user.get("body_height") or 182),
                 "age": age or 22,
                 "current_weight_kg": latest_weight,
                 "start_weight_kg": start_weight,
-                "weight_change_kg": round(latest_weight - start_weight, 1),
-                "weight_history": weights or {},
+                "weight_change_kg": weight_change,
+                "weight_history": weights,
                 "goal": user.get("goal", "lose"),
-                "activity_degree": user.get("activity_degree", "high")
+                "activity_degree": user.get("activity_degree", "high"),
             }
+            if latest_weight is not None:
+                self._save_profile_cache(profile)
+            return profile
         except Exception as e:
-            print(f"Error fetching YAZIO user profile ({e}), using safe fallback values...")
+            print(f"Error fetching YAZIO user profile ({e}), checking last cached YAZIO profile...")
+            cached = self._load_profile_cache()
+            if cached:
+                return cached
             return {
                 "sex": "male",
                 "height_cm": 182,
                 "age": 22,
-                "current_weight_kg": 97.9,
+                "current_weight_kg": None,
                 "start_weight_kg": 103.0,
-                "weight_change_kg": -5.1,
+                "weight_change_kg": None,
+                "weight_history": {},
                 "goal": "lose",
-                "activity_degree": "high"
+                "activity_degree": "high",
             }
 
     def get_daily_summary(self, target_date: Optional[date] = None) -> Dict[str, Any]:

@@ -246,23 +246,23 @@ def get_dashboard(request: Request):
                 workout_data["today_workout"] = an.analyze_workout(w)
                 break
 
-        # Get next scheduled routine
+        # Get next scheduled routine (cycles through the athlete's actual Hevy routines — 3-day or any split)
         last_w = coach.analyzer.get_latest_workout()
         last_title = last_w.get("title", "").strip().lower() if last_w else ""
-        routine_order = ["понедельник", "вторник", "среда", "четверг", "пятница"]
-        next_name = "понедельник"
-        for i, name in enumerate(routine_order):
-            if name in last_title:
-                next_name = routine_order[(i + 1) % len(routine_order)]
-                break
+        last_routine_id = last_w.get("routine_id") if last_w else None
 
         target_r = None
-        for r in coach.routines:
-            if next_name in r.get("title", "").lower():
-                target_r = r
-                break
-        if not target_r and coach.routines:
-            target_r = coach.routines[0]
+        if coach.routines:
+            matched_idx = None
+            for idx, r in enumerate(coach.routines):
+                if last_routine_id and r.get("id") == last_routine_id:
+                    matched_idx = idx
+                    break
+                r_title = r.get("title", "").strip().lower()
+                if last_title and r_title and (r_title == last_title or r_title in last_title or last_title in r_title):
+                    matched_idx = idx
+                    break
+            target_r = coach.routines[(matched_idx + 1) % len(coach.routines)] if matched_idx is not None else coach.routines[0]
 
         if target_r:
             ex_list = []
@@ -296,7 +296,7 @@ def get_dashboard(request: Request):
         prof = coach.yazio.get_user_profile()
         if prof:
             if prof.get("current_weight_kg") is not None or prof.get("current_weight") is not None:
-                profile_data["current_weight"] = prof.get("current_weight_kg", prof.get("current_weight", 96.0))
+                profile_data["current_weight"] = prof.get("current_weight_kg") if prof.get("current_weight_kg") is not None else prof.get("current_weight")
                 yazio_weight_loaded = True
             profile_data["start_weight"] = prof.get("start_weight_kg", prof.get("start_weight", 103.0))
             profile_data["goal_weight"] = prof.get("goal_weight", 80.0)

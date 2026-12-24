@@ -272,10 +272,18 @@ def generate_weekly_report_image(coach, target_date=None) -> io.BytesIO:
             "y": top_y + card_h + spacing_y,
             "label": "СРЕДНИЙ БЕЛОК",
             "val": f"{avg_prot} г / день",
-            "pill_text": "Цель: 158–198 г (Норма)" if avg_prot >= 155 else "Цель: 158–198 г (Подтянуть)",
-            "pill_bg": (8, 51, 68) if avg_prot >= 155 else (69, 38, 14),
-            "pill_fg": (56, 189, 248) if avg_prot >= 155 else (251, 191, 36),
-            "accent": (6, 182, 212) if avg_prot >= 155 else (245, 158, 11)
+            "pill_text": (
+                f"Цель: {round((last_weight or first_weight) * 1.6)}–{round((last_weight or first_weight) * 2.0)} г (Норма)"
+                if (last_weight or first_weight) and avg_prot >= round((last_weight or first_weight) * 1.6)
+                else (
+                    f"Цель: {round((last_weight or first_weight) * 1.6)}–{round((last_weight or first_weight) * 2.0)} г (Подтянуть)"
+                    if (last_weight or first_weight)
+                    else ("Цель: 1.6–2.0 г/кг (Норма)" if avg_prot >= 135 else "Цель: 1.6–2.0 г/кг")
+                )
+            ),
+            "pill_bg": (8, 51, 68) if avg_prot >= (round((last_weight or first_weight) * 1.6) if (last_weight or first_weight) else 135) else (69, 38, 14),
+            "pill_fg": (56, 189, 248) if avg_prot >= (round((last_weight or first_weight) * 1.6) if (last_weight or first_weight) else 135) else (251, 191, 36),
+            "accent": (6, 182, 212) if avg_prot >= (round((last_weight or first_weight) * 1.6) if (last_weight or first_weight) else 135) else (245, 158, 11)
         },
         {
             "x": left_x + card_w + spacing_x,
