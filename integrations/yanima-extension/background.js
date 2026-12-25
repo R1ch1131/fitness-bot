@@ -12,6 +12,7 @@ async function getConfig() {
     syncedKeys: {},
     pageBindings: {},
     startedEpisodes: {},
+    dismissedSequels: {},
     cachedAnimeList: [],
     cachedAnimeUpdates: [],
     lastSynced: null,
@@ -23,10 +24,20 @@ async function getConfig() {
     syncedKeys: data.syncedKeys || {},
     pageBindings: data.pageBindings || {},
     startedEpisodes: data.startedEpisodes && typeof data.startedEpisodes === 'object' ? data.startedEpisodes : {},
+    dismissedSequels: data.dismissedSequels && typeof data.dismissedSequels === 'object' ? data.dismissedSequels : {},
     cachedAnimeList: Array.isArray(data.cachedAnimeList) ? data.cachedAnimeList : [],
     cachedAnimeUpdates: Array.isArray(data.cachedAnimeUpdates) ? data.cachedAnimeUpdates : [],
     lastSynced: data.lastSynced || null,
   };
+}
+
+async function dismissSequel(shikimoriId) {
+  const shikiNum = Number(shikimoriId);
+  const cfg = await getConfig();
+  if (!Number.isFinite(shikiNum) || shikiNum <= 0) return cfg.dismissedSequels;
+  const next = { ...cfg.dismissedSequels, [`shiki:${shikiNum}`]: true };
+  await chrome.storage.local.set({ dismissedSequels: next });
+  return next;
 }
 
 async function markEpisodeStarted({ shikimoriId, title, episode }) {
@@ -341,6 +352,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       episode: message.episode,
     })
       .then((startedEpisodes) => sendResponse({ ok: true, startedEpisodes }))
+      .catch((err) => sendResponse({ ok: false, error: String(err) }));
+    return true;
+  }
+
+  if (message.type === 'FITPULSE_DISMISS_SEQUEL') {
+    dismissSequel(message.shikimoriId)
+      .then((dismissedSequels) => sendResponse({ ok: true, dismissedSequels }))
       .catch((err) => sendResponse({ ok: false, error: String(err) }));
     return true;
   }

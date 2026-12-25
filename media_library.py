@@ -1,10 +1,11 @@
 """Personal games and watchlist, independent of workout integrations."""
 import json
+import re
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import RLock
-from typing import Literal
+from typing import Any, Dict, List, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Query
@@ -13,6 +14,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from cloud_storage import CloudStorageError, get_cloud_data, set_cloud_data, is_cloud_configured
 from config import DATA_DIR
 from catalog import CatalogInfo
+
+
+def _norm_title(text: str) -> str:
+    return re.sub(r'[^a-zа-яё0-9]+', '', (text or '').lower())
 
 
 class MediaInput(BaseModel):
@@ -537,12 +542,97 @@ class MediaLibrary:
 
             return {'status': 'ok', 'action': 'unchanged', 'item': existing}
 
-    def anime_release_updates(self):
-        """Checks tracked Shikimori-linked anime for newly aired episodes (episodes_aired > progress)."""
+    def _parse_iso_date(self, raw: Any):
+        from datetime import date
+        text = str(raw or '').strip()[:10]
+        if len(text) != 10:
+            return None
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            return None
+
+    def _is_fresh_sequel(self, seq: Dict[str, Any], today) -> bool:
+        status = str(seq.get('shiki_status') or '').strip().lower()
+        aired = int(seq.get('episodes_aired') or 0)
+        if aired < 1 or status not in ('ongoing', 'released'):
+            return False
+        if status == 'ongoing':
+            return True
+        # For newly released full-drop seasons (e.g. Netflix/ONA), show only if aired/released within 180 days
+        ref_d = self._parse_iso_date(seq.get('released_on')) or self._parse_iso_date(seq.get('aired_on'))
+        if not ref_d:
+            return False
+        delta = (today - ref_d).days
+        return -7 <= delta <= 180
+
+    def _refresh_sequel_cache(self, parent_shiki_ids: List[int]) -> Dict[str, Any]:
+        """Refreshes 24h-cached Shikimori /related sequel mappings politely in Upstash/local storage."""
+        import time
+        from notification_settings import _read, _write
+        from shikimori_client import get_anime_sequels
+
+        cache_lock = getattr(self, '_sequel_refresh_lock', None)
+        if cache_lock is None:
+            cache_lock = RLock()
+            self._sequel_refresh_lock = cache_lock
+
+        with cache_lock:
+            cache = _read('anime_related_cache', {})
+            if not isinstance(cache, dict):
+                cache = {}
+
+            now_ts = time.time()
+            ttl_sec = 24 * 3600
+            stale_ids = []
+            for sid in parent_shiki_ids:
+                entry = cache.get(str(sid))
+                checked_at = float(entry.get('checked_at') or 0) if isinstance(entry, dict) else 0.0
+                if now_ts - checked_at >= ttl_sec:
+                    stale_ids.append(sid)
+
+            dirty = False
+            # Cap per sweep so we never burst Shikimori API
+            for sid in stale_ids[:40]:
+                try:
+                    sequels = get_anime_sequels(int(sid))
+                    cache[str(sid)] = {
+                        'checked_at': now_ts,
+                        'sequels': sequels,
+                    }
+                    dirty = True
+                except Exception:
+                    continue
+
+            # Prune entries no longer in library if cache gets large
+            valid_keys = {str(sid) for sid in parent_shiki_ids}
+            if len(cache) > len(valid_keys) + 40:
+                cache = {k: v for k, v in cache.items() if k in valid_keys}
+                dirty = True
+
+            if dirty:
+                try:
+                    _write('anime_related_cache', cache)
+                except Exception as err:
+                    print(f'[AnimeSequels] Cache write note: {type(err).__name__}')
+            return cache
+
+    def anime_release_updates(self, *, refresh_sequels: bool = False):
+        """Checks tracked Shikimori-linked anime for newly aired episodes AND fresh sequels of finished anime."""
+        import threading
+        import time
+        from datetime import datetime, timedelta, timezone
+        from notification_settings import _read
         from shikimori_client import get_anime_by_id
 
         items = self.items()
         updates = []
+        seen_shiki_ids = set()
+
+        active_or_finished_ids = set()
+        active_or_finished_norms = set()
+        finished_parents: List[tuple] = []
+
         for item in items:
             if item.get('kind') != 'anime':
                 continue
@@ -552,11 +642,27 @@ class MediaLibrary:
                     shiki_id = int(item['catalog'].get('external_id'))
                 except (TypeError, ValueError):
                     shiki_id = None
-            if not shiki_id:
-                continue
 
             status = item.get('status', 'planned')
             watched = int(item.get('progress') or 0)
+            if status in ('active', 'finished') or watched > 0:
+                if shiki_id:
+                    active_or_finished_ids.add(int(shiki_id))
+                for candidate_name in (
+                    item.get('title'),
+                    (item.get('catalog') or {}).get('title') if isinstance(item.get('catalog'), dict) else None,
+                    (item.get('catalog') or {}).get('original_title') if isinstance(item.get('catalog'), dict) else None,
+                ):
+                    nt = _norm_title(candidate_name or '')
+                    if len(nt) >= 2:
+                        active_or_finished_norms.add(nt)
+
+            if status == 'finished' and shiki_id:
+                finished_parents.append((int(shiki_id), item.get('title') or ''))
+
+            if not shiki_id:
+                continue
+
             # Track active anime and any anime with progress > 0 (catches ongoings paused at latest episode)
             if status == 'planned' or (status == 'finished' and watched <= 0):
                 continue
@@ -581,6 +687,7 @@ class MediaLibrary:
                 or (item.get('catalog', {}) or {}).get('image')
                 or meta.get('image')
             )
+            seen_shiki_ids.add(int(shiki_id))
             updates.append(
                 {
                     'id': item['id'],
@@ -592,22 +699,105 @@ class MediaLibrary:
                     'next_episode': next_ep,
                     'unwatched_count': aired - watched,
                     'is_ongoing': is_ongoing,
+                    'is_new_season': False,
+                    'parent_title': None,
                     'next_episode_at': meta.get('next_episode_at'),
                     'cover_image': cover,
                     'play_url': f'https://yanima.space/play/{int(shiki_id)}?episode={next_ep}',
                 }
             )
 
-        updates.sort(key=lambda u: (0 if u['is_ongoing'] else 1, -u['unwatched_count'], u['title']))
+        # Part B: Check official Shikimori 'Sequel' relations of finished anime (24h cached)
+        if finished_parents:
+            parent_ids = [sid for sid, _ in finished_parents]
+            if refresh_sequels:
+                related_cache = self._refresh_sequel_cache(parent_ids)
+            else:
+                related_cache = _read('anime_related_cache', {})
+                if not isinstance(related_cache, dict):
+                    related_cache = {}
+                now_ts = time.time()
+                has_stale = any(
+                    not isinstance(related_cache.get(str(sid)), dict)
+                    or (now_ts - float(related_cache[str(sid)].get('checked_at') or 0) >= 24 * 3600)
+                    for sid in parent_ids
+                )
+                if has_stale and not getattr(self, '_sequel_bg_running', False):
+                    self._sequel_bg_running = True
+                    def _bg_refresh(ids_copy):
+                        try:
+                            self._refresh_sequel_cache(ids_copy)
+                        finally:
+                            self._sequel_bg_running = False
+                    threading.Thread(target=_bg_refresh, args=(list(parent_ids),), daemon=True, name='shiki-sequels').start()
+
+            today = datetime.now(timezone(timedelta(hours=6))).date()
+            for parent_sid, parent_title in finished_parents:
+                entry = related_cache.get(str(parent_sid))
+                if not isinstance(entry, dict):
+                    continue
+                for seq in entry.get('sequels') or []:
+                    if not isinstance(seq, dict) or not seq.get('shikimori_id'):
+                        continue
+                    seq_id = int(seq['shikimori_id'])
+                    if seq_id in active_or_finished_ids or seq_id in seen_shiki_ids:
+                        continue
+                    seq_title_norm = _norm_title(seq.get('title') or '')
+                    seq_orig_norm = _norm_title(seq.get('original_title') or '')
+                    if (seq_title_norm and seq_title_norm in active_or_finished_norms) or (
+                        seq_orig_norm and seq_orig_norm in active_or_finished_norms
+                    ):
+                        continue
+
+                    # Refresh live episode count for airing/recently-aired sequel (1h cached per anime)
+                    live_seq = dict(seq)
+                    if live_seq.get('shiki_status') in ('ongoing', 'anons'):
+                        try:
+                            fresh_meta = get_anime_by_id(seq_id)
+                            if fresh_meta:
+                                live_seq['shiki_status'] = fresh_meta.get('shiki_status') or live_seq.get('shiki_status')
+                                live_seq['episodes_aired'] = int(fresh_meta.get('episodes_aired') or 0)
+                                live_seq['total'] = fresh_meta.get('total') or live_seq.get('total')
+                                live_seq['next_episode_at'] = fresh_meta.get('next_episode_at')
+                                if fresh_meta.get('image'):
+                                    live_seq['image'] = fresh_meta['image']
+                        except Exception:
+                            pass
+
+                    if not self._is_fresh_sequel(live_seq, today):
+                        continue
+
+                    aired = int(live_seq.get('episodes_aired') or 0)
+                    seen_shiki_ids.add(seq_id)
+                    updates.append(
+                        {
+                            'id': f'sequel-{seq_id}',
+                            'shikimori_id': seq_id,
+                            'title': live_seq['title'],
+                            'watched': 0,
+                            'aired': aired,
+                            'total': live_seq.get('total'),
+                            'next_episode': 1,
+                            'unwatched_count': aired,
+                            'is_ongoing': True,
+                            'is_new_season': True,
+                            'parent_title': parent_title,
+                            'next_episode_at': live_seq.get('next_episode_at'),
+                            'cover_image': live_seq.get('image'),
+                            'play_url': f'https://yanima.space/play/{seq_id}?episode=1',
+                        }
+                    )
+
+        updates.sort(key=lambda u: (0 if u.get('is_new_season') else 1, 0 if u['is_ongoing'] else 1, -u['unwatched_count'], u['title']))
         return {'updates': updates}
 
     def dispatch_anime_release_notifications(self) -> int:
-        """Sends one Telegram notification per newly aired episode for ongoing tracked anime."""
+        """Sends one Telegram notification per newly aired episode or fresh sequel season."""
         from notification_settings import _read, _write
         from telegram_bot import send_notification as send_telegram_notification
 
-        result = self.anime_release_updates()
-        ongoing_updates = [u for u in result.get('updates', []) if u.get('is_ongoing')]
+        result = self.anime_release_updates(refresh_sequels=True)
+        ongoing_updates = [u for u in result.get('updates', []) if u.get('is_ongoing') or u.get('is_new_season')]
         if not ongoing_updates:
             return 0
 
@@ -623,16 +813,25 @@ class MediaLibrary:
             if u['aired'] <= last_aired_notified:
                 continue
 
-            if u['unwatched_count'] == 1:
-                ep_text = f"Вышла {u['aired']} серия"
+            if u.get('is_new_season'):
+                parent_part = f"Продолжение «{u['parent_title']}» — " if u.get('parent_title') else ""
+                ep_text = f"вышла {u['aired']} серия" if u['aired'] == 1 else f"уже доступно {u['aired']} сер."
+                title = f"🆕 Новый сезон: {u['title']}"
+                body = (
+                    f"{parent_part}{ep_text}!\n"
+                    f"▶ Смотреть с 1 серии на Yanima: {u['play_url']}"
+                )
             else:
-                ep_text = f"Вышли новые серии ({u['next_episode']}–{u['aired']} сер.)"
+                if u['unwatched_count'] == 1:
+                    ep_text = f"Вышла {u['aired']} серия"
+                else:
+                    ep_text = f"Вышли новые серии ({u['next_episode']}–{u['aired']} сер.)"
+                title = f"🎬 {u['title']}"
+                body = (
+                    f"{ep_text} · у тебя просмотрено {u['watched']}.\n"
+                    f"▶ Смотреть на Yanima: {u['play_url']}"
+                )
 
-            title = f"🎬 {u['title']}"
-            body = (
-                f"{ep_text} · у тебя просмотрено {u['watched']}.\n"
-                f"▶ Смотреть на Yanima: {u['play_url']}"
-            )
             sent = send_telegram_notification(title, body, tag=f"anime-{key}-{u['aired']}")
             if sent:
                 notified[key] = u['aired']

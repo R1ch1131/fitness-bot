@@ -10,6 +10,7 @@
   let animeList = [];
   let pageBindings = {};
   let startedEpisodes = {};
+  let dismissedSequels = {};
   let currentDetected = null;
   let resolvedShikiInfo = null;
   let selectedItemId = ''; // '' = unmatched (or new anime via verified Shikimori ID)
@@ -692,11 +693,14 @@
     const unstartedItems = [];
 
     for (const u of animeUpdates) {
-      if (!u || !u.is_ongoing) continue;
+      if (!u || (!u.is_ongoing && !u.is_new_season)) continue;
       const aired = Number(u.aired || 0);
       if (aired <= 0) continue;
 
       const shikiId = Number(u.shikimori_id || 0);
+      if (u.is_new_season && shikiId > 0 && dismissedSequels[`shiki:${shikiId}`]) {
+        continue;
+      }
       const titleNorm = norm(u.title);
       const listMatch = animeList.find(
         (a) =>
@@ -835,6 +839,7 @@
     });
 
     for (const item of unstartedItems) {
+      const isNewSeason = Boolean(item.is_new_season);
       const card = document.createElement('a');
       card.href = item.play_url;
       card.addEventListener('click', () => {
@@ -849,7 +854,9 @@
         overflow: 'hidden',
         textDecoration: 'none',
         background: '#19221f',
-        border: '1px solid rgba(121, 197, 166, 0.45)',
+        border: isNewSeason
+          ? '1px solid rgba(234, 198, 118, 0.7)'
+          : '1px solid rgba(121, 197, 166, 0.45)',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
@@ -880,7 +887,7 @@
       Object.assign(scrim.style, {
         position: 'absolute',
         inset: '0',
-        background: 'linear-gradient(180deg, rgba(12,16,14,0.74) 0%, rgba(12,16,14,0.28) 45%, rgba(12,16,14,0.94) 100%)',
+        background: 'linear-gradient(180deg, rgba(12,16,14,0.76) 0%, rgba(12,16,14,0.28) 45%, rgba(12,16,14,0.95) 100%)',
         pointerEvents: 'none',
       });
       card.appendChild(scrim);
@@ -895,31 +902,93 @@
         gap: '8px',
       });
 
+      const titleCol = document.createElement('div');
+      Object.assign(titleCol.style, { flex: '1', minWidth: '0' });
+
       const titleEl = document.createElement('div');
       titleEl.textContent = item.title;
       Object.assign(titleEl.style, {
         fontSize: '15px',
         fontWeight: '700',
         color: '#ffffff',
-        lineHeight: '1.3',
+        lineHeight: '1.25',
         overflow: 'hidden',
         display: '-webkit-box',
         WebkitLineClamp: '2',
         WebkitBoxOrient: 'vertical',
       });
+      titleCol.appendChild(titleEl);
+
+      if (isNewSeason && item.parent_title) {
+        const parentEl = document.createElement('div');
+        parentEl.textContent = `После «${item.parent_title}»`;
+        Object.assign(parentEl.style, {
+          fontSize: '11px',
+          color: '#d9ccb0',
+          marginTop: '3px',
+          whiteSpace: 'nowrap',
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+        });
+        titleCol.appendChild(parentEl);
+      }
+
+      const badgesWrap = document.createElement('div');
+      Object.assign(badgesWrap.style, {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '5px',
+        flexShrink: '0',
+      });
 
       const newPill = document.createElement('span');
-      newPill.textContent = `+${item.unwatched_count}`;
+      newPill.textContent = isNewSeason
+        ? (item.unwatched_count > 1 ? `Новый сезон · +${item.unwatched_count}` : 'Новый сезон')
+        : `+${item.unwatched_count}`;
       Object.assign(newPill.style, {
         flexShrink: '0',
-        background: '#79c5a6',
-        color: '#10261b',
-        fontSize: '12px',
+        background: isNewSeason ? '#eac676' : '#79c5a6',
+        color: isNewSeason ? '#241a06' : '#10261b',
+        fontSize: '11px',
         fontWeight: '800',
         borderRadius: '9px',
-        padding: '3px 9px',
+        padding: '3px 8px',
+        whiteSpace: 'nowrap',
       });
-      topRow.append(titleEl, newPill);
+      badgesWrap.appendChild(newPill);
+
+      if (isNewSeason && item.shikimori_id) {
+        const dismissBtn = document.createElement('button');
+        dismissBtn.textContent = '×';
+        dismissBtn.title = 'Скрыть этот сезон';
+        Object.assign(dismissBtn.style, {
+          background: 'rgba(12, 16, 14, 0.72)',
+          color: '#cfd9d2',
+          border: '1px solid rgba(255,255,255,0.22)',
+          borderRadius: '999px',
+          width: '22px',
+          height: '22px',
+          fontSize: '14px',
+          lineHeight: '1',
+          cursor: 'pointer',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          padding: '0',
+        });
+        dismissBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const key = `shiki:${item.shikimori_id}`;
+          dismissedSequels[key] = true;
+          lastHomeStripSig = '';
+          chrome.runtime.sendMessage({ type: 'FITPULSE_DISMISS_SEQUEL', shikimoriId: item.shikimori_id });
+          renderHomeContinueStrip();
+        });
+        badgesWrap.appendChild(dismissBtn);
+      }
+
+      topRow.append(titleCol, badgesWrap);
 
       const bottomRow = document.createElement('div');
       Object.assign(bottomRow.style, {
@@ -931,10 +1000,17 @@
       });
 
       const epLine = document.createElement('div');
-      epLine.textContent =
-        item.unwatched_count === 1
-          ? `▶ ${item.next_episode} эпизод · новая серия`
-          : `▶ ${item.next_episode} эпизод · новые ${item.next_episode}–${item.aired}`;
+      if (isNewSeason) {
+        epLine.textContent =
+          item.unwatched_count === 1
+            ? `▶ ${item.next_episode} эпизод · новый сезон`
+            : `▶ ${item.next_episode} эпизод · вышло ${item.aired} сер.`;
+      } else {
+        epLine.textContent =
+          item.unwatched_count === 1
+            ? `▶ ${item.next_episode} эпизод · новая серия`
+            : `▶ ${item.next_episode} эпизод · новые ${item.next_episode}–${item.aired}`;
+      }
       Object.assign(epLine.style, {
         fontSize: '15px',
         fontWeight: '700',
@@ -1066,6 +1142,9 @@
         pageBindings = state.pageBindings || {};
         if (state.startedEpisodes && typeof state.startedEpisodes === 'object') {
           startedEpisodes = state.startedEpisodes;
+        }
+        if (state.dismissedSequels && typeof state.dismissedSequels === 'object') {
+          dismissedSequels = state.dismissedSequels;
         }
         if (Array.isArray(state.cachedAnimeList)) animeList = state.cachedAnimeList;
         // Render cached new-episode cards IMMEDIATELY (0ms delay), then refresh silently in background!

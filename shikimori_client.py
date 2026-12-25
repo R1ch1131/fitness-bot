@@ -16,6 +16,8 @@ USER_AGENT = "FitPulse/1.0 (https://github.com/R1ch1131/fitness-bot)"
 
 _anime_cache: Dict[int, Tuple[float, Dict[str, Any]]] = {}
 _anime_cache_lock = Lock()
+_related_cache: Dict[int, Tuple[float, List[Dict[str, Any]]]] = {}
+_related_cache_lock = Lock()
 _shiki_req_lock = Lock()
 _shiki_last_req = 0.0
 
@@ -136,6 +138,71 @@ def get_anime_by_id(anime_id: int, force_refresh: bool = False) -> Optional[Dict
             _anime_cache.pop(next(iter(_anime_cache)))
         _anime_cache[anime_id] = (now, info)
     return dict(info)
+
+
+def get_anime_sequels(anime_id: int, force_refresh: bool = False) -> List[Dict[str, Any]]:
+    """Returns official TV/ONA 'Sequel' relations for a Shikimori anime ID (24h in-memory cache)."""
+    if not isinstance(anime_id, int) or anime_id <= 0:
+        return []
+    now = time.monotonic()
+    if not force_refresh:
+        with _related_cache_lock:
+            cached = _related_cache.get(anime_id)
+            if cached and (now - cached[0] < 24 * 3600):
+                return [dict(item) for item in cached[1]]
+
+    raw_list = _shiki_get(f"/api/animes/{anime_id}/related")
+    sequels: List[Dict[str, Any]] = []
+    if isinstance(raw_list, list):
+        for rel in raw_list:
+            if not isinstance(rel, dict):
+                continue
+            if str(rel.get("relation") or "").strip().lower() != "sequel":
+                continue
+            anime = rel.get("anime")
+            if not isinstance(anime, dict) or not anime.get("id"):
+                continue
+            kind = str(anime.get("kind") or "").strip().lower()
+            # Track real series seasons only (skip OVAs, specials, PVs, music videos)
+            if kind not in ("tv", "ona"):
+                continue
+
+            ru_title = (anime.get("russian") or "").strip()
+            orig_title = (anime.get("name") or "").strip()
+            title = ru_title or orig_title
+            if not title:
+                continue
+
+            shiki_status = str(anime.get("status") or "").strip().lower()
+            raw_total = anime.get("episodes")
+            raw_aired = anime.get("episodes_aired")
+            episodes_total = int(raw_total) if isinstance(raw_total, int) and raw_total > 0 else None
+            episodes_aired = int(raw_aired) if isinstance(raw_aired, int) and raw_aired > 0 else 0
+            if shiki_status == "released" and episodes_total and episodes_aired < episodes_total:
+                episodes_aired = episodes_total
+            if episodes_total is None and episodes_aired > 0:
+                episodes_total = episodes_aired
+
+            sequels.append(
+                {
+                    "shikimori_id": int(anime["id"]),
+                    "title": title,
+                    "original_title": orig_title,
+                    "kind": kind,
+                    "shiki_status": shiki_status,
+                    "aired_on": str(anime.get("aired_on") or "")[:10],
+                    "released_on": str(anime.get("released_on") or "")[:10],
+                    "total": episodes_total,
+                    "episodes_aired": episodes_aired,
+                    "image": _full_image_url(anime),
+                }
+            )
+
+    with _related_cache_lock:
+        if len(_related_cache) >= 512:
+            _related_cache.pop(next(iter(_related_cache)))
+        _related_cache[anime_id] = (now, sequels)
+    return [dict(item) for item in sequels]
 
 
 def get_user_anime_rates(username: str = "") -> Tuple[str, List[Dict[str, Any]]]:
