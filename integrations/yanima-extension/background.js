@@ -88,10 +88,13 @@ async function fetchFitPulseAnimeList() {
       method: 'GET',
       headers: buildHeaders(cfg),
     });
+    if (res.status === 401) {
+      return { animeList: cfg.cachedAnimeList, authError: '🔒 Нужен ключ доступа (HEALTH_IMPORT_TOKEN) в настройках расширения.' };
+    }
     const text = await res.text();
     const json = text ? JSON.parse(text) : null;
     if (!res.ok || !Array.isArray(json?.items)) {
-      return cfg.cachedAnimeList;
+      return { animeList: cfg.cachedAnimeList, authError: null };
     }
     const animeList = json.items
       .filter((it) => it && it.kind === 'anime')
@@ -111,9 +114,9 @@ async function fetchFitPulseAnimeList() {
       });
 
     await chrome.storage.local.set({ cachedAnimeList: animeList });
-    return animeList;
+    return { animeList, authError: null };
   } catch {
-    return cfg.cachedAnimeList;
+    return { animeList: cfg.cachedAnimeList, authError: null };
   }
 }
 
@@ -319,7 +322,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === 'FITPULSE_GET_ANIME_LIST') {
     fetchFitPulseAnimeList()
-      .then((animeList) => sendResponse({ ok: true, animeList }))
+      .then((result) => sendResponse({ ok: !result.authError, animeList: result.animeList, authError: result.authError }))
       .catch((err) => sendResponse({ ok: false, error: String(err), animeList: [] }));
     return true;
   }

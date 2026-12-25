@@ -1155,9 +1155,12 @@
         }
       }
       chrome.runtime.sendMessage({ type: 'FITPULSE_GET_ANIME_LIST' }, (res) => {
-        if (!chrome.runtime.lastError && res?.ok && Array.isArray(res.animeList)) {
+        if (!chrome.runtime.lastError && Array.isArray(res?.animeList)) {
           animeList = res.animeList;
           lastHomeStripSig = '';
+        }
+        if (!chrome.runtime.lastError && res?.authError) {
+          showTransientStatus('🔒 Введи ключ доступа в иконке FitPulse', 8000);
         }
         lastSignature = '';
         tickDetect();

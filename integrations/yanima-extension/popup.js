@@ -48,32 +48,43 @@ chrome.runtime.sendMessage({ type: 'FITPULSE_GET_STATE' }, (state) => {
   }
 });
 
-chrome.runtime.sendMessage({ type: 'FITPULSE_GET_ANIME_LIST' }, (listRes) => {
-  const freshList = listRes?.animeList || [];
-  chrome.tabs?.query({ active: true, currentWindow: true }, (tabs) => {
-    const tab = tabs?.[0];
-    if (!tab?.id) {
-      populateSelect(freshList, freshList[0]?.id || '');
-      return;
+function refreshAnimeListInPopup(afterSave = false) {
+  chrome.runtime.sendMessage({ type: 'FITPULSE_GET_ANIME_LIST' }, (listRes) => {
+    const freshList = listRes?.animeList || [];
+    if (listRes?.authError) {
+      statusEl.style.color = '#f3b0b8';
+      statusEl.textContent = listRes.authError;
+    } else if (afterSave) {
+      statusEl.style.color = '#79c5a6';
+      statusEl.textContent = `✓ Ключ принят! Загружено аниме: ${freshList.length}`;
     }
-    chrome.tabs.sendMessage(tab.id, { type: 'FITPULSE_PAGE_INFO' }, (res) => {
-      if (chrome.runtime.lastError || !res?.detected) {
-        const first = freshList[0];
-        populateSelect(freshList, first?.id || '');
-        if (first) {
-          epEl.value = String(first.total ? Math.min(first.total, (first.progress || 0) + 1) : (first.progress || 0) + 1);
-          totalEl.value = first.total ? String(first.total) : '';
-        }
+    chrome.tabs?.query({ active: true, currentWindow: true }, (tabs) => {
+      const tab = tabs?.[0];
+      if (!tab?.id) {
+        populateSelect(freshList, freshList[0]?.id || '');
         return;
       }
-      detectedPageKey = res.detected.pageKey || '';
-      const chosenId = res.detected.itemId || freshList[0]?.id || '';
-      populateSelect(freshList, chosenId);
-      epEl.value = String(res.detected.episode || 1);
-      if (res.detected.total) totalEl.value = String(res.detected.total);
+      chrome.tabs.sendMessage(tab.id, { type: 'FITPULSE_PAGE_INFO' }, (res) => {
+        if (chrome.runtime.lastError || !res?.detected) {
+          const first = freshList[0];
+          populateSelect(freshList, first?.id || '');
+          if (first) {
+            epEl.value = String(first.total ? Math.min(first.total, (first.progress || 0) + 1) : (first.progress || 0) + 1);
+            totalEl.value = first.total ? String(first.total) : '';
+          }
+          return;
+        }
+        detectedPageKey = res.detected.pageKey || '';
+        const chosenId = res.detected.itemId || freshList[0]?.id || '';
+        populateSelect(freshList, chosenId);
+        epEl.value = String(res.detected.episode || 1);
+        if (res.detected.total) totalEl.value = String(res.detected.total);
+      });
     });
   });
-});
+}
+
+refreshAnimeListInPopup(false);
 
 document.getElementById('syncBtn').addEventListener('click', () => {
   const itemId = selectEl.value;
@@ -115,5 +126,7 @@ document.getElementById('saveCfg').addEventListener('click', async () => {
   const serverUrl = serverUrlEl.value.trim().replace(/\/+$/, '') || 'https://fitness-bot-9f8m.onrender.com';
   const apiToken = (apiTokenEl?.value || '').trim();
   await chrome.storage.local.set({ serverUrl, apiToken, autoSync: autoSyncEl.checked });
-  statusEl.textContent = 'Настройки и ключ сохранены.';
+  statusEl.style.color = '#79c5a6';
+  statusEl.textContent = 'Проверяем ключ…';
+  refreshAnimeListInPopup(true);
 });
