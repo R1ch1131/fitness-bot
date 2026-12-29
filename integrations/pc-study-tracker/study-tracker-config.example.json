@@ -1,6 +1,7 @@
 {
   "server_url": "https://fitness-bot-9f8m.onrender.com",
   "api_token": "ВСТАВЬ_СЮДА_СВОЙ_HEALTH_IMPORT_TOKEN",
+  "device_name": "",
   "afk_seconds_coding": 120,
   "afk_seconds_video": 600,
   "ide_processes": [

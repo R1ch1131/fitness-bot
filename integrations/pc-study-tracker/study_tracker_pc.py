@@ -19,6 +19,7 @@ import ctypes
 import ctypes.wintypes
 import json
 import re
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -43,6 +44,7 @@ SLEEP_GAP_THRESHOLD_SECONDS = 25    # If loop slept >25s (PC sleep/hibernate), d
 DEFAULT_CONFIG: Dict[str, Any] = {
     "server_url": "https://fitness-bot-9f8m.onrender.com",
     "api_token": "",
+    "device_name": "",
     "afk_seconds_coding": 120,
     "afk_seconds_video": 600,
     "ide_processes": [
@@ -265,6 +267,13 @@ def load_config() -> Dict[str, Any]:
             log(f"Config parse warning: {err}")
     cfg["server_url"] = str(cfg.get("server_url") or DEFAULT_CONFIG["server_url"]).rstrip("/")
     cfg["api_token"] = str(cfg.get("api_token") or "").strip()
+    dev = str(cfg.get("device_name") or "").strip()
+    if not dev:
+        try:
+            dev = socket.gethostname()[:40]
+        except Exception:
+            dev = "PC"
+    cfg["device_name"] = dev
     return cfg
 
 
@@ -595,6 +604,7 @@ def send_heartbeat(
             "distractions": int(max(0, distractions)),
             "deep_block_seconds": int(max(0, deep_block_seconds)),
             "app": app_label[:80],
+            "device": str(cfg.get("device_name") or "PC")[:60],
             "topic": topic[:80] if topic else None,
             "title": title[:200],
             "tracking": bool(tracking),

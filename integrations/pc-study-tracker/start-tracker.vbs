@@ -1,8 +1,44 @@
 Set WshShell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
-pywPath = WshShell.ExpandEnvironmentStrings("%LOCALAPPDATA%\Programs\Python\Python315\pythonw.exe")
-If Not fso.FileExists(pywPath) Then
-  pywPath = "pythonw.exe"
-End If
+
+Function FindPythonW()
+  Dim localApp, progFiles, vers, v, candidate
+  localApp = WshShell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
+  progFiles = WshShell.ExpandEnvironmentStrings("%ProgramFiles%")
+  vers = Array("315", "314", "313", "312", "311", "310", "39")
+
+  For Each v In vers
+    candidate = localApp & "\Programs\Python\Python" & v & "\pythonw.exe"
+    If fso.FileExists(candidate) Then
+      FindPythonW = candidate
+      Exit Function
+    End If
+  Next
+
+  For Each v In vers
+    candidate = progFiles & "\Python" & v & "\pythonw.exe"
+    If fso.FileExists(candidate) Then
+      FindPythonW = candidate
+      Exit Function
+    End If
+  Next
+
+  For Each v In vers
+    candidate = "C:\Python" & v & "\pythonw.exe"
+    If fso.FileExists(candidate) Then
+      FindPythonW = candidate
+      Exit Function
+    End If
+  Next
+
+  If fso.FileExists("C:\Windows\pyw.exe") Then
+    FindPythonW = "C:\Windows\pyw.exe"
+    Exit Function
+  End If
+
+  FindPythonW = "pythonw.exe"
+End Function
+
+pywPath = FindPythonW()
 WshShell.Run """" & pywPath & """ """ & scriptDir & "\study_tracker_pc.py""", 0, False

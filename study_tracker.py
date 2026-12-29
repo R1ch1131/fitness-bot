@@ -136,6 +136,7 @@ def _empty_state() -> Dict[str, Any]:
         "active_timer": None,
         "days": {},
         "last_pc_heartbeat": None,
+        "pc_devices": {},
         "seen_heartbeats": [],
     }
 
@@ -180,6 +181,7 @@ class PcHeartbeatInput(BaseModel):
     distractions: int = Field(default=0, ge=0, le=50)
     deep_block_seconds: int = Field(default=0, ge=0, le=12 * 3600)
     app: str = Field(default="PC", max_length=80)
+    device: Optional[str] = Field(default=None, max_length=60)
     topic: Optional[str] = Field(default=None, max_length=80)
     title: str = Field(default="", max_length=200)
     tracking: bool = True
@@ -216,6 +218,8 @@ class StudyTracker:
                 state["days"] = copy.deepcopy(data["days"])
             if isinstance(data.get("last_pc_heartbeat"), dict):
                 state["last_pc_heartbeat"] = copy.deepcopy(data["last_pc_heartbeat"])
+            if isinstance(data.get("pc_devices"), dict):
+                state["pc_devices"] = copy.deepcopy(data["pc_devices"])
             if isinstance(data.get("seen_heartbeats"), list):
                 state["seen_heartbeats"] = list(data["seen_heartbeats"])[-80:]
         return state
@@ -468,29 +472,87 @@ class StudyTracker:
         cur_streak, best_streak = self._compute_streaks(state, today)
         level_info = _compute_level(all_time_seconds)
 
-        hb = state.get("last_pc_heartbeat")
+        # Multi-device PC live status: prefer any currently active device so an idle desktop
+        # never overrides an actively coding laptop (and vice versa).
+        candidates: List[Dict[str, Any]] = []
+        raw_devices = state.get("pc_devices")
+        if isinstance(raw_devices, dict):
+            for dev_name, entry in raw_devices.items():
+                if isinstance(entry, dict):
+                    item = dict(entry)
+                    item.setdefault("device", dev_name)
+                    candidates.append(item)
+        hb_legacy = state.get("last_pc_heartbeat")
+        if isinstance(hb_legacy, dict) and not candidates:
+            candidates.append(dict(hb_legacy))
+
+        chosen_active: Optional[tuple[float, Dict[str, Any]]] = None
+        chosen_afk: Optional[tuple[float, Dict[str, Any]]] = None
+        chosen_latest: Optional[tuple[float, Dict[str, Any]]] = None
+        for entry in candidates:
+            hb_dt = _parse_iso_dt(entry.get("at"))
+            if hb_dt is None:
+                continue
+            age = (now - hb_dt).total_seconds()
+            if age < -60:
+                continue
+            if chosen_latest is None or age < chosen_latest[0]:
+                chosen_latest = (age, entry)
+            if 0 <= age <= PC_ACTIVE_WINDOW_SECONDS and entry.get("tracking"):
+                if chosen_active is None or age < chosen_active[0]:
+                    chosen_active = (age, entry)
+            elif 0 <= age <= PC_AFK_DISPLAY_WINDOW_SECONDS and entry.get("idle"):
+                if chosen_afk is None or age < chosen_afk[0]:
+                    chosen_afk = (age, entry)
+
         pc_status = {
             "active_now": False,
             "idle": False,
+            "device": None,
             "app": None,
             "topic": None,
             "title": None,
             "mode": None,
             "at": None,
         }
-        if isinstance(hb, dict):
-            hb_dt = _parse_iso_dt(hb.get("at"))
-            age = (now - hb_dt).total_seconds() if hb_dt is not None else 999999
-            is_fresh = 0 <= age <= PC_ACTIVE_WINDOW_SECONDS
-            is_recent_afk = bool(hb.get("idle")) and (0 <= age <= PC_AFK_DISPLAY_WINDOW_SECONDS)
+        if chosen_active is not None:
+            e = chosen_active[1]
+            dev = e.get("device")
+            app_val = e.get("app")
+            display_app = f"{dev} · {app_val}" if (dev and app_val and dev not in str(app_val)) else app_val
             pc_status = {
-                "active_now": bool(is_fresh and hb.get("tracking")),
-                "idle": bool(is_recent_afk and not (is_fresh and hb.get("tracking"))),
-                "app": hb.get("app"),
-                "topic": hb.get("topic"),
-                "title": hb.get("title"),
-                "mode": hb.get("mode"),
-                "at": hb.get("at"),
+                "active_now": True,
+                "idle": False,
+                "device": dev,
+                "app": display_app,
+                "topic": e.get("topic"),
+                "title": e.get("title"),
+                "mode": e.get("mode"),
+                "at": e.get("at"),
+            }
+        elif chosen_afk is not None:
+            e = chosen_afk[1]
+            pc_status = {
+                "active_now": False,
+                "idle": True,
+                "device": e.get("device"),
+                "app": e.get("app"),
+                "topic": e.get("topic"),
+                "title": e.get("title"),
+                "mode": e.get("mode"),
+                "at": e.get("at"),
+            }
+        elif chosen_latest is not None:
+            e = chosen_latest[1]
+            pc_status = {
+                "active_now": False,
+                "idle": False,
+                "device": e.get("device"),
+                "app": e.get("app"),
+                "topic": e.get("topic"),
+                "title": e.get("title"),
+                "mode": e.get("mode"),
+                "at": e.get("at"),
             }
 
         return {
@@ -687,12 +749,14 @@ class StudyTracker:
         with self.lock:
             state = self._load()
             app_label = " ".join(str(payload.app or "PC").split()).strip()[:80] or "PC"
+            device_clean = " ".join(str(payload.device or "").split()).strip()[:60] or "ПК"
             topic_clean = " ".join(str(payload.topic or "").split()).strip()[:80]
             title_clean = " ".join(str(payload.title or "").split()).strip()[:200]
             mode_clean = "video" if str(payload.mode or "").lower() == "video" else "coding"
 
-            state["last_pc_heartbeat"] = {
+            hb_record = {
                 "at": now.isoformat(),
+                "device": device_clean,
                 "app": app_label,
                 "topic": topic_clean or None,
                 "title": title_clean,
@@ -700,6 +764,15 @@ class StudyTracker:
                 "idle": bool(payload.idle),
                 "mode": mode_clean,
             }
+            state["last_pc_heartbeat"] = hb_record
+            devices = state.setdefault("pc_devices", {})
+            if not isinstance(devices, dict):
+                devices = {}
+                state["pc_devices"] = devices
+            devices[device_clean] = hb_record
+            if len(devices) > 8:
+                keep_devs = sorted(devices.items(), key=lambda kv: str((kv[1] or {}).get("at") or ""))[-8:]
+                state["pc_devices"] = dict(keep_devs)
 
             hb_id = (payload.heartbeat_id or "").strip()
             seen = state.setdefault("seen_heartbeats", [])
