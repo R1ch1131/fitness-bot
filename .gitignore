@@ -15,3 +15,7 @@ private_key.pem
 public_key.pem
 mobile/.base-ipa/
 *.ipa
+integrations/pc-study-tracker/study-tracker-config.json
+integrations/pc-study-tracker/pending_sync.json
+integrations/pc-study-tracker/tracker.log
+integrations/pc-study-tracker/status.json

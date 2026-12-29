@@ -133,6 +133,13 @@ def get_system_instruction() -> str:
         except Exception as be:
             library_summary = f"Библиотека временно недоступна: {be}"
 
+        study_summary = ""
+        try:
+            from study_tracker import study_store
+            study_summary = study_store.get_ai_summary()
+        except Exception:
+            study_summary = ""
+
         instruction = f"""
 Ты — универсальный персональный AI-наставник, элитный спортивный тренер, нутрициолог, кулинарный шеф и ментор по саморазвитию и программированию для атлета.
 Текущая дата и время: {today_date_str} ({today_weekday}), {current_time_str} GMT+6.
@@ -151,6 +158,7 @@ def get_system_instruction() -> str:
 {habits_summary}
 - Библиотека и прочитанные книги атлета:
 {library_summary}
+{('- ' + study_summary) if study_summary else ''}
 
 ТВОИ КЛЮЧЕВЫЕ КОМПЕТЕНЦИИ И ПРАВИЛА ОБЩЕНИЯ:
 1. СПОРТ И ТРЕНИРОВКИ: техника упражнений, прогрессивная перегрузка, периодизация, разминка/заминка, биомеханика, выбор рабочих весов, профилактика травм.

@@ -15,6 +15,7 @@ import type {
   ReminderItem,
   ServerNotificationSettings,
   SleepResponse,
+  StudyResponse,
   WeeklyResponse,
 } from './types';
 
@@ -302,6 +303,55 @@ export const api = {
       `/api/notifications/reminders/${encodeURIComponent(id)}`,
       { method: 'DELETE' }
     ),
+
+  // Python / Coding Study Tracker
+  getStudy: (weekStart?: string) =>
+    apiFetch<StudyResponse>(
+      weekStart ? `/api/study?week_start=${encodeURIComponent(weekStart)}` : '/api/study',
+      { includeHealthAuth: true }
+    ),
+  startStudyTimer: (topic = 'Python', plannedMinutes?: number | null) =>
+    apiFetch<StudyResponse>('/api/study/timer/start', {
+      method: 'POST',
+      body: plannedMinutes ? { topic, planned_minutes: plannedMinutes } : { topic },
+      includeHealthAuth: true,
+    }),
+  pauseStudyTimer: () =>
+    apiFetch<StudyResponse>('/api/study/timer/pause', {
+      method: 'POST',
+      includeHealthAuth: true,
+    }),
+  stopStudyTimer: (topic?: string, overrideMinutes?: number) =>
+    apiFetch<StudyResponse>('/api/study/timer/stop', {
+      method: 'POST',
+      body: {
+        ...(topic ? { topic } : {}),
+        ...(overrideMinutes ? { override_minutes: overrideMinutes } : {}),
+      },
+      includeHealthAuth: true,
+    }),
+  discardStudyTimer: () =>
+    apiFetch<StudyResponse>('/api/study/timer/discard', {
+      method: 'POST',
+      includeHealthAuth: true,
+    }),
+  logManualStudy: (minutes: number, topic = 'Python', date?: string) =>
+    apiFetch<StudyResponse>('/api/study/log', {
+      method: 'POST',
+      body: { minutes, topic, date },
+      includeHealthAuth: true,
+    }),
+  deleteStudySession: (sessionId: string) =>
+    apiFetch<StudyResponse>(`/api/study/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+      includeHealthAuth: true,
+    }),
+  updateStudyGoal: (dailyGoalMinutes: number) =>
+    apiFetch<StudyResponse>('/api/study/goal', {
+      method: 'PUT',
+      body: { daily_goal_minutes: dailyGoalMinutes },
+      includeHealthAuth: true,
+    }),
 
   // AI Coach Chat
   getChatHistory: () =>

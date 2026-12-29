@@ -34,6 +34,8 @@ app.include_router(media_router)
 app.include_router(catalog_router)
 from energy_drinks import router as energy_router
 app.include_router(energy_router)
+from study_tracker import router as study_router
+app.include_router(study_router)
 
 @app.on_event('startup')
 def start_app_services():

@@ -29,6 +29,7 @@ import type {
   BooksResponse,
   DashboardData,
   HabitItem,
+  StudyResponse,
   WeeklyResponse,
 } from './src/types';
 
@@ -76,6 +77,8 @@ function FitPulseApp() {
   const [habits, setHabits] = useState<HabitItem[]>([]);
   const [books, setBooks] = useState<BooksResponse | null>(null);
   const [weekly, setWeekly] = useState<WeeklyResponse | null>(null);
+  const [study, setStudy] = useState<StudyResponse | null>(null);
+  const [weeklyStudy, setWeeklyStudy] = useState<StudyResponse | null>(null);
   const [selectedWeek, setSelectedWeek] = useState(initialDate.weekStart);
 
   const [refreshingDashboard, setRefreshingDashboard] = useState(false);
@@ -115,14 +118,31 @@ function FitPulseApp() {
     }
   }, [loadHabits]);
 
+  const loadStudy = useCallback(async (weekStart?: string) => {
+    try {
+      const res = await api.getStudy(weekStart);
+      if (!weekStart || weekStart === currentWeekStart) {
+        setStudy(res);
+        await writeJson('study', res);
+      }
+      if (weekStart) {
+        setWeeklyStudy(res);
+      } else if (selectedWeek === currentWeekStart) {
+        setWeeklyStudy(res);
+      }
+    } catch {
+      // Keep cached study state
+    }
+  }, [currentWeekStart, selectedWeek]);
+
   const refreshHome = useCallback(async () => {
     setRefreshingDashboard(true);
     try {
-      await Promise.allSettled([loadHabits(), loadDashboard()]);
+      await Promise.allSettled([loadHabits(), loadDashboard(), loadStudy(currentWeekStart)]);
     } finally {
       setRefreshingDashboard(false);
     }
-  }, [loadHabits, loadDashboard]);
+  }, [loadHabits, loadDashboard, loadStudy, currentWeekStart]);
 
   const loadBooks = useCallback(async () => {
     setRefreshingBooks(true);
@@ -156,16 +176,21 @@ function FitPulseApp() {
   // Initial hydration from local cache + live fetch + iOS local notification sync
   useEffect(() => {
     void (async () => {
-      const [cachedDash, cachedHabits, cachedBooks, cachedWeekly] = await Promise.all([
+      const [cachedDash, cachedHabits, cachedBooks, cachedWeekly, cachedStudy] = await Promise.all([
         readJson<DashboardData | null>('dashboard', null),
         readJson<HabitItem[]>('habits', []),
         readJson<BooksResponse | null>('books', null),
         readJson<WeeklyResponse | null>('weekly', null),
+        readJson<StudyResponse | null>('study', null),
       ]);
       if (cachedDash) setDashboard(cachedDash);
       if (cachedHabits.length) setHabits(cachedHabits);
       if (cachedBooks) setBooks(cachedBooks);
       if (cachedWeekly) setWeekly(cachedWeekly);
+      if (cachedStudy) {
+        setStudy(cachedStudy);
+        setWeeklyStudy(cachedStudy);
+      }
 
       // Re-apply local iOS schedule silently if permission was already granted
       try {
@@ -178,6 +203,7 @@ function FitPulseApp() {
       // Fast endpoints load independently so habits & books appear immediately
       void api.checkHealth().then(() => setServerOnline(true)).catch(() => setServerOnline(false));
       void loadHabits();
+      void loadStudy(initialDate.weekStart);
       void loadBooks();
       void loadDashboard();
       void loadWeekly(initialDate.weekStart);
@@ -240,6 +266,7 @@ function FitPulseApp() {
         loadDashboard(),
         loadBooks(),
         loadWeekly(selectedWeek),
+        loadStudy(selectedWeek),
       ]);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (e: any) {
@@ -285,6 +312,7 @@ function FitPulseApp() {
             void loadDashboard();
             void loadBooks();
             void loadWeekly(selectedWeek);
+            void loadStudy(selectedWeek);
           }}
         />
       );
@@ -296,6 +324,7 @@ function FitPulseApp() {
           <DashboardScreen
             data={dashboard}
             weekly={weekly}
+            study={study}
             dashboardLoading={dashboardLoading}
             dashboardError={dashboardError}
             habits={habits}
@@ -315,6 +344,12 @@ function FitPulseApp() {
             onToggleHabit={(id, d) => void handleToggleHabit(id, d)}
             onAddHabit={handleAddHabit}
             onDeleteHabit={(id) => void handleDeleteHabit(id)}
+            onStudyChanged={(next, shouldRefreshHabits) => {
+              setStudy(next);
+              if (selectedWeek === currentWeekStart) setWeeklyStudy(next);
+              void writeJson('study', next);
+              if (shouldRefreshHabits) void loadHabits();
+            }}
             onOpenWeekly={() => setTab('weekly')}
           />
         );
@@ -338,6 +373,7 @@ function FitPulseApp() {
         return (
           <WeeklyScreen
             data={weekly}
+            study={weeklyStudy || study}
             selectedWeek={selectedWeek}
             currentWeekStart={currentWeekStart}
             loading={weeklyLoading}
@@ -345,8 +381,19 @@ function FitPulseApp() {
             onSelectWeek={(w) => {
               setSelectedWeek(w);
               void loadWeekly(w);
+              void loadStudy(w);
             }}
-            onRefresh={() => void loadWeekly(selectedWeek)}
+            onRefresh={() => {
+              void loadWeekly(selectedWeek);
+              void loadStudy(selectedWeek);
+            }}
+            onStudyChanged={(next) => {
+              setWeeklyStudy(next);
+              if (selectedWeek === currentWeekStart) {
+                setStudy(next);
+                void writeJson('study', next);
+              }
+            }}
           />
         );
     }

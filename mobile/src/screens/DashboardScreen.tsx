@@ -17,13 +17,15 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { colors, radius } from '../theme';
 import { DAY_KEYS, type DayKey } from '../dateUtils';
-import type { DashboardData, HabitItem, WeeklyResponse } from '../types';
+import { StudyCard } from '../components/StudyCard';
+import type { DashboardData, HabitItem, StudyResponse, WeeklyResponse } from '../types';
 
 const HABIT_CATEGORIES = ['Спорт', 'Питание', 'Учеба / Код', 'Чтение', 'Режим'];
 
 interface Props {
   data: DashboardData | null;
   weekly: WeeklyResponse | null;
+  study: StudyResponse | null;
   dashboardLoading: boolean;
   dashboardError: string;
   habits: HabitItem[];
@@ -37,12 +39,14 @@ interface Props {
   onToggleHabit: (habitId: string, dateStr: string) => void;
   onAddHabit: (title: string, category: string) => Promise<void>;
   onDeleteHabit: (habitId: string) => void;
+  onStudyChanged: (next: StudyResponse, refreshHabits?: boolean) => void;
   onOpenWeekly: () => void;
 }
 
 export const DashboardScreen: React.FC<Props> = ({
   data,
   weekly,
+  study,
   dashboardLoading,
   dashboardError,
   habits,
@@ -56,6 +60,7 @@ export const DashboardScreen: React.FC<Props> = ({
   onToggleHabit,
   onAddHabit,
   onDeleteHabit,
+  onStudyChanged,
   onOpenWeekly,
 }) => {
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -323,6 +328,14 @@ export const DashboardScreen: React.FC<Props> = ({
           </View>
         ) : null)}
       </View>
+
+      {/* Python Study Timer & Daily Progress Card */}
+      <StudyCard
+        study={study}
+        selectedDateStr={selectedDateStr}
+        isViewingToday={isViewingToday}
+        onStudyChanged={onStudyChanged}
+      />
 
       {/* Habits Section */}
       <View style={styles.sectionHeader}>

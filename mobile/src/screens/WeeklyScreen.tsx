@@ -25,16 +25,19 @@ import {
 } from '../dateUtils';
 import { getHealthKey, setHealthKey } from '../storage';
 import { colors, radius } from '../theme';
-import type { SleepResponse, WeeklyResponse } from '../types';
+import { WeeklyStudyCard } from '../components/WeeklyStudyCard';
+import type { SleepResponse, StudyResponse, WeeklyResponse } from '../types';
 
 interface Props {
   data: WeeklyResponse | null;
+  study: StudyResponse | null;
   selectedWeek: string;
   currentWeekStart: string;
   loading: boolean;
   error: string;
   onSelectWeek: (weekStart: string) => void;
   onRefresh: () => void;
+  onStudyChanged: (next: StudyResponse) => void;
 }
 
 const FORECAST_TEXT: Record<string, string> = {
@@ -78,12 +81,14 @@ const formatNightWeekdayRu = (isoDate: string): string => {
 
 export const WeeklyScreen: React.FC<Props> = ({
   data,
+  study,
   selectedWeek,
   currentWeekStart,
   loading,
   error,
   onSelectWeek,
   onRefresh,
+  onStudyChanged,
 }) => {
   const [imageInfo, setImageInfo] = useState<{ uri: string; headers?: Record<string, string> } | null>(null);
   const [imageError, setImageError] = useState(false);
@@ -583,6 +588,9 @@ export const WeeklyScreen: React.FC<Props> = ({
           </View>
         )}
       </View>
+
+      {/* Weekly Python Study Statistics */}
+      <WeeklyStudyCard study={study} onStudyChanged={onStudyChanged} />
       </ScrollView>
     </KeyboardAvoidingView>
   );

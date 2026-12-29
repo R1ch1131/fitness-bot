@@ -189,3 +189,38 @@ export async function countScheduledLocalNotifications(): Promise<number> {
   const list = await Notifications.getAllScheduledNotificationsAsync();
   return list.length;
 }
+
+const STUDY_SPRINT_NOTIF_ID = 'fitpulse-study-sprint-done';
+
+export async function cancelStudySprintNotification(): Promise<void> {
+  try {
+    await Notifications.cancelScheduledNotificationAsync(STUDY_SPRINT_NOTIF_ID);
+  } catch {
+    // Non-fatal
+  }
+}
+
+export async function scheduleStudySprintNotification(minutes: number): Promise<void> {
+  try {
+    await cancelStudySprintNotification();
+    const granted = await getPermissionGranted();
+    if (!granted || minutes <= 0) return;
+    await Notifications.scheduleNotificationAsync({
+      identifier: STUDY_SPRINT_NOTIF_ID,
+      content: {
+        title: `🐍 Спринт Python (${minutes} мин) завершён!`,
+        body: 'Открой FitPulse, чтобы сохранить сессию (таймер не накрутит лишнего).',
+        sound: 'default',
+        data: { kind: 'study_sprint' },
+      },
+      trigger: {
+        type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+        seconds: Math.max(60, Math.round(minutes * 60)),
+        repeats: false,
+        channelId: Platform.OS === 'android' ? 'fitpulse-reminders' : undefined,
+      },
+    });
+  } catch {
+    // Non-fatal
+  }
+}

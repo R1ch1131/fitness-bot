@@ -162,6 +162,88 @@ export interface SleepResponse {
   imported_at: string | null;
 }
 
+export interface StudySourceItem {
+  label: string;
+  seconds: number;
+}
+
+export interface StudySessionItem {
+  id: string;
+  started_at: string;
+  ended_at: string;
+  seconds: number;
+  source: 'timer' | 'manual' | 'pc_auto';
+  topic: string;
+}
+
+export interface StudyLevelInfo {
+  level: number;
+  title: string;
+  next_title: string | null;
+  progress_pct: number;
+  seconds_to_next: number;
+}
+
+export interface StudyDaySummary {
+  date: string;
+  total_seconds: number;
+  pc_auto_seconds: number;
+  manual_seconds: number;
+  active_input_seconds?: number;
+  distractions?: number;
+  longest_block_seconds?: number;
+  focus_score?: number | null;
+  goal_reached: boolean;
+  sources: StudySourceItem[];
+  topics?: StudySourceItem[];
+  sessions: StudySessionItem[];
+}
+
+export interface StudyActiveTimer {
+  started_at: string | null;
+  topic: string;
+  paused: boolean;
+  accumulated_seconds: number;
+  elapsed_seconds: number;
+  planned_minutes?: number | null;
+  suspicious_long?: boolean;
+}
+
+export interface StudyResponse {
+  as_of: string;
+  daily_goal_minutes: number;
+  active_timer: StudyActiveTimer | null;
+  today: StudyDaySummary;
+  week: {
+    period_start: string;
+    period_end: string;
+    total_seconds: number;
+    active_days: number;
+    daily_average_seconds: number;
+    focus_score?: number | null;
+    longest_block_seconds?: number;
+    total_distractions?: number;
+    top_topics?: StudySourceItem[];
+    days: StudyDaySummary[];
+  };
+  all_time: {
+    total_seconds: number;
+    total_days: number;
+    current_streak: number;
+    best_streak: number;
+    level?: StudyLevelInfo;
+  };
+  pc_status: {
+    active_now: boolean;
+    idle?: boolean;
+    app: string | null;
+    topic?: string | null;
+    title: string | null;
+    mode?: string | null;
+    at: string | null;
+  };
+}
+
 export type MediaKind = 'game' | 'movie' | 'series' | 'anime';
 export type MediaStatus = 'planned' | 'active' | 'finished';
 

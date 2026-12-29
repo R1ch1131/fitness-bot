@@ -11,6 +11,7 @@ const KEYS = {
   books: 'fitpulse_snapshot_books',
   energy: 'fitpulse_snapshot_energy',
   weekly: 'fitpulse_snapshot_weekly',
+  study: 'fitpulse_snapshot_study',
   localSchedule: 'fitpulse_local_builtin_schedule_v1',
   localReminders: 'fitpulse_local_reminders_v1',
   chatHistory: 'fitpulse_coach_chat_history_v1',

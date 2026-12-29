@@ -1,0 +1,41 @@
+{
+  "server_url": "https://fitness-bot-9f8m.onrender.com",
+  "api_token": "ВСТАВЬ_СЮДА_СВОЙ_HEALTH_IMPORT_TOKEN",
+  "afk_seconds_coding": 120,
+  "afk_seconds_video": 600,
+  "ide_processes": [
+    "code.exe",
+    "pycharm64.exe",
+    "pycharm.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "thonny.exe",
+    "idle.exe",
+    "jupyter-lab.exe"
+  ],
+  "browser_keywords": [
+    "python",
+    "питон",
+    "основы python",
+    "stepik",
+    "leetcode",
+    "codewars",
+    "хендбук",
+    "handbook",
+    "яндекс учебник",
+    "практикум",
+    "metanit",
+    "pythontutor",
+    "jupyter",
+    "colab",
+    "docs.python",
+    "real python",
+    "w3schools",
+    "fastapi",
+    "django",
+    "pytest",
+    "codeforces",
+    "алгоритм",
+    "структуры данных"
+  ]
+}

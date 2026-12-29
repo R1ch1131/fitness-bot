@@ -74,6 +74,28 @@ class HabitsManager:
             with open(self.file_path, "w", encoding="utf-8") as f:
                 json.dump(DEFAULT_HABITS, f, ensure_ascii=False, indent=2)
 
+    @serialized_write
+    def mark_coding_completed(self, date_str: Optional[str] = None) -> bool:
+        """Marks the coding/study habit completed for date_str when daily study goal is reached."""
+        target_date = date_str or datetime.now(TZ_GMT6).strftime("%Y-%m-%d")
+        habits = self.get_habits()
+        coding_habit = None
+        for h in habits:
+            hid = str(h.get("id", "")).lower()
+            title = str(h.get("title", "")).lower()
+            cat = str(h.get("category", "")).lower()
+            if hid == "coding" or "прог" in title or "код" in title or "python" in title or "код" in cat:
+                coding_habit = h
+                break
+        if not coding_habit:
+            return False
+        hist = coding_habit.setdefault("history", {})
+        if hist.get(target_date):
+            return False
+        hist[target_date] = True
+        self._save(habits)
+        return True
+
     def sync_with_hevy_and_yazio(self, coach, *, daily_summary=None, consumed=None, weekly=True, fetch_today=True) -> List[Dict[str, Any]]:
         """Automatically marks habit progress:
         - 'calories': marked True for dates where YAZIO has logged food (breakfast, meals, calories > 100).
