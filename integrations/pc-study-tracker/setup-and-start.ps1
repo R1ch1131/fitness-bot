@@ -5,33 +5,115 @@ $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $cfgPath = Join-Path $dir 'study-tracker-config.json'
 $examplePath = Join-Path $dir 'study-tracker-config.example.json'
 $vbsPath = Join-Path $dir 'start-tracker.vbs'
+$pyPathFile = Join-Path $dir 'python-path.txt'
 
-function Find-RealPythonW {
-  $vers = @('315','314','313','312','311','310','39')
-  foreach ($v in $vers) {
-    $candidates = @(
-      (Join-Path $env:LOCALAPPDATA "Programs\Python\Python$v\pythonw.exe"),
-      (Join-Path $env:ProgramFiles "Python$v\pythonw.exe"),
-      "C:\Python$v\pythonw.exe"
-    )
-    foreach ($c in $candidates) {
-      if (Test-Path $c) { return $c }
+function Resolve-PythonExecutable([string]$exePath) {
+  if (-not $exePath -or -not (Test-Path $exePath)) { return $null }
+  $parent = Split-Path -Parent $exePath
+  $pyw = Join-Path $parent 'pythonw.exe'
+  if (Test-Path $pyw) { return $pyw }
+  return $exePath
+}
+
+function Try-ProbeCommand([string]$cmd, [string[]]$argsList) {
+  try {
+    if (-not (Get-Command $cmd -ErrorAction SilentlyContinue)) { return $null }
+    $out = & $cmd @argsList 2>$null
+    if ($LASTEXITCODE -eq 0 -and $out) {
+      $line = ($out | Select-Object -Last 1).ToString().Trim()
+      if ($line -and (Test-Path $line)) {
+        return (Resolve-PythonExecutable $line)
+      }
+    }
+  } catch { }
+  return $null
+}
+
+function Find-AnyPython {
+  # 1. Ask live Python launchers / PATH commands (handles python.org, Store Python, pymanager, conda, custom drives)
+  $probes = @(
+    @{ cmd = 'py'; args = @('-3', '-c', 'import sys; print(sys.executable)') },
+    @{ cmd = 'python'; args = @('-c', 'import sys; print(sys.executable)') },
+    @{ cmd = 'python3'; args = @('-c', 'import sys; print(sys.executable)') }
+  )
+  foreach ($p in $probes) {
+    $found = Try-ProbeCommand $p.cmd $p.args
+    if ($found) { return $found }
+  }
+
+  # 2. Check Windows Registry (PEP 514: PythonCore + pymanager installs)
+  $regRoots = @(
+    'HKCU:\Software\Python\PythonCore',
+    'HKLM:\Software\Python\PythonCore',
+    'HKLM:\Software\WOW6432Node\Python\PythonCore'
+  )
+  foreach ($root in $regRoots) {
+    if (Test-Path $root) {
+      $subkeys = Get-ChildItem $root -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+      foreach ($sk in $subkeys) {
+        $ip = Join-Path $sk.PSPath 'InstallPath'
+        if (Test-Path $ip) {
+          $props = Get-ItemProperty $ip -ErrorAction SilentlyContinue
+          if ($props.WindowedExecutablePath -and (Test-Path $props.WindowedExecutablePath)) {
+            return $props.WindowedExecutablePath
+          }
+          if ($props.ExecutablePath -and (Test-Path $props.ExecutablePath)) {
+            return (Resolve-PythonExecutable $props.ExecutablePath)
+          }
+          if ($props.'(default)') {
+            $cand = Join-Path $props.'(default)' 'python.exe'
+            $res = Resolve-PythonExecutable $cand
+            if ($res) { return $res }
+          }
+        }
+      }
     }
   }
+
+  # 3. Scan standard directories (python.org, new Python Install Manager, conda, custom C:\Python*)
+  $scanGlobs = @(
+    (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python*\pythonw.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Programs\Python\Launcher\pyw.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Python\*\pythonw.exe'),
+    (Join-Path $env:LOCALAPPDATA 'Python\*\python.exe'),
+    (Join-Path $env:APPDATA 'uv\python\*\pythonw.exe'),
+    (Join-Path $env:USERPROFILE 'scoop\apps\python\current\pythonw.exe'),
+    (Join-Path $env:ProgramFiles 'Python*\pythonw.exe'),
+    'C:\Python*\pythonw.exe',
+    (Join-Path $env:USERPROFILE 'anaconda3\pythonw.exe'),
+    (Join-Path $env:USERPROFILE 'miniconda3\pythonw.exe'),
+    (Join-Path $env:LOCALAPPDATA 'anaconda3\pythonw.exe'),
+    (Join-Path $env:LOCALAPPDATA 'miniconda3\pythonw.exe'),
+    'C:\ProgramData\anaconda3\pythonw.exe',
+    'C:\ProgramData\miniconda3\pythonw.exe'
+  )
+  foreach ($glob in $scanGlobs) {
+    $hit = Get-Item $glob -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1
+    if ($hit) { return (Resolve-PythonExecutable $hit.FullName) }
+  }
+
   if (Test-Path 'C:\Windows\pyw.exe') { return 'C:\Windows\pyw.exe' }
-  $cmd = Get-Command pythonw.exe -ErrorAction SilentlyContinue | Where-Object { $_.Source -notlike '*WindowsApps*' } | Select-Object -First 1
-  if ($cmd) { return $cmd.Source }
   return $null
 }
 
 Write-Host ""
 Write-Host "=== FitPulse Smart Python Study Tracker ===" -ForegroundColor Green
 
-$pyw = Find-RealPythonW
+$pyw = Find-AnyPython
 if (-not $pyw) {
-  Write-Host "ERROR: Python 3 (pythonw.exe) not found. Install Python from python.org first." -ForegroundColor Red
+  Write-Host "ERROR: Python 3 was not found automatically." -ForegroundColor Red
+  Write-Host "If Python is installed in a custom folder, paste full path to python.exe or pythonw.exe (or press Enter to exit):" -ForegroundColor Yellow
+  $manualPy = (Read-Host "Python path").Trim().Trim('"')
+  if ($manualPy -and (Test-Path $manualPy)) {
+    $pyw = Resolve-PythonExecutable $manualPy
+  }
+}
+if (-not $pyw) {
+  Write-Host "Tip: install Python quickly via: winget install Python.Python.3.13" -ForegroundColor Cyan
   exit 1
 }
+
+[System.IO.File]::WriteAllText($pyPathFile, $pyw, [System.Text.UTF8Encoding]::new($false))
 Write-Host "Python found: $pyw" -ForegroundColor DarkGray
 
 $cfg = $null
@@ -83,14 +165,14 @@ Set-ItemProperty -Path $runKey -Name "FitPulse_StudyTracker" -Value "wscript.exe
 Write-Host "Windows autostart registered (FitPulse_StudyTracker)" -ForegroundColor Green
 
 # Restart background tracker cleanly
-Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe' OR Name='pyw.exe'" -ErrorAction SilentlyContinue |
+Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe' OR Name='pyw.exe' OR Name='python3.exe'" -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -like '*study_tracker_pc.py*' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 Start-Process wscript.exe -ArgumentList "`"$vbsPath`""
 Start-Sleep -Seconds 2
 
-$running = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe' OR Name='pyw.exe'" -ErrorAction SilentlyContinue |
+$running = Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe' OR Name='pyw.exe' OR Name='python3.exe'" -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -like '*study_tracker_pc.py*' }
 
 if ($running) {

@@ -18,9 +18,10 @@ Write-Host "=== Installing FitPulse Study Tracker to $installDir ===" -Foregroun
 New-Item -ItemType Directory -Path $installDir -Force | Out-Null
 
 $wc = [System.Net.WebClient]::new()
+$ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 try {
   foreach ($f in $files) {
-    $src = "$baseUrl/$f"
+    $src = "$baseUrl/$f`?t=$ts"
     $dst = Join-Path $installDir $f
     Write-Host "Downloading $f ..." -ForegroundColor DarkGray
     $wc.DownloadFile($src, $dst)

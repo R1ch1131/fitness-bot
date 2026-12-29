@@ -3,7 +3,20 @@ Set fso = CreateObject("Scripting.FileSystemObject")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
 
 Function FindPythonW()
-  Dim localApp, progFiles, vers, v, candidate
+  Dim pyFile, ts, saved, localApp, progFiles, vers, v, candidate
+  pyFile = scriptDir & "\python-path.txt"
+  If fso.FileExists(pyFile) Then
+    Set ts = fso.OpenTextFile(pyFile, 1)
+    If Not ts.AtEndOfStream Then
+      saved = Trim(ts.ReadLine)
+    End If
+    ts.Close
+    If Len(saved) > 0 And fso.FileExists(saved) Then
+      FindPythonW = saved
+      Exit Function
+    End If
+  End If
+
   localApp = WshShell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
   progFiles = WshShell.ExpandEnvironmentStrings("%ProgramFiles%")
   vers = Array("315", "314", "313", "312", "311", "310", "39")
